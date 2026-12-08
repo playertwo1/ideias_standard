@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.5.0 — 2026-12-08
+Alinhamento com Claude Code, Codex e Antigravity/Gemini. Decisões em `docs/questionario/2026-12-08-v1-5-alinhamento.md`; fontes R29–R37 em `docs/PESQUISA.md`.
+- **Skills no lugar de docs de procedimento:** `docs/WATCHDOG.md` → skill `cuidar-da-execucao`; `docs/AUDIT.md` (+ modelo `REVIEW`) → `auditar`; `docs/RELEASE_CHECKLIST.md` → `fechar-entrega`; `docs/templates/FEATURE` e `EXECUTION_PLAN` → `planejar-feature`. Fonte em `.agents/skills/` (Codex, Antigravity), espelho idêntico em `.claude/skills/` (Claude Code).
+- **Hooks nos três agentes:** `.agents/ideias/guard.py` (só biblioteca padrão), ligado por `.claude/settings.json`, `.codex/hooks.json` + `.codex/rules/ideias.rules` e `.agents/hooks.json`. Bloqueia ler `.env*`, force push, `reset --hard` e `clean -f`; no fim, roda o `verify` de `.agents/ideias.json` se houve mudança.
+- **`template/AGENTS.md` enxuto:** 10 → 7 regras em forma direta; saem o mapa de arquivos e as regras genéricas (ler pouco, separar fato de hipótese, menor mudança — esta foi para `cuidar-da-execucao`). Nova regra: `STATE.md` vale mais que a memória pessoal do agente.
+- **Pontes:** `.gemini/settings.json` faz o Gemini CLI ler `AGENTS.md`; `CLAUDE.local.md` e `.claude/settings.local.json` no `.gitignore`.
+- **`init.py`:** baixa a tag `v1.5.0` (não a `main`); copia o checker para `.agents/ideias/check.py`; grava `kit_version`; `--minimal`; `--force` atualiza checker e versão sem sobrescrever o resto; usa `python` nos hooks no Windows.
+- **`check.py`:** links relativos quebrados, `STATE.md` mais antigo que o último commit, `CLAUDE.md` com regras próprias, skills (`name` = pasta, `description` ≤ 1024, espelho idêntico), `verify` vazio, `--json`.
+- **Repositório:** exceção na regra 4 do `AGENTS.md` para compatibilidade com padrão de fornecedor; CI também em Windows; testes 13 → 27.
+- **Quebra:** projetos que linkam `docs/WATCHDOG.md`, `docs/AUDIT.md`, `docs/RELEASE_CHECKLIST.md` ou `docs/templates/` precisam apontar para as skills (o checker acusa os links).
+
 ## 1.4.0 — 2026-11-11
 Corte de redundância (uma regra em um só lugar), sem capacidade nova.
 - `template/docs/WATCHDOG.md`: 10 seções → 7; saiu o que repetia as regras 2, 3, 7 e 9 do `AGENTS.md` (4,4 → 2,8 KB). "Alto risco" passou de §5 para §4.

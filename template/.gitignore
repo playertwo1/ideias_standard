@@ -26,3 +26,7 @@ __pycache__/
 docs/reviews/**/captures/
 
 .DS_Store
+
+# Preferências locais do agente (não versionar)
+CLAUDE.local.md
+.claude/settings.local.json

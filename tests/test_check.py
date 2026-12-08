@@ -1,3 +1,4 @@
+import json
 import shutil
 import sys
 import tempfile
@@ -13,14 +14,21 @@ def levels(found):
     return [level for level, _ in found]
 
 
+def messages(found):
+    return " | ".join(m for _, m in found)
+
+
 class CheckTest(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.tmp)
 
     def copy(self, src):
-        dst = self.tmp / "p"
+        # Mantém o mesmo layout do repositório: o exemplo linka ../../template/.
+        dst = self.tmp / src
         shutil.copytree(ROOT / src, dst)
+        if src != "template":
+            shutil.copytree(ROOT / "template", self.tmp / "template")
         return dst
 
     def test_template_passes_only_in_template_mode(self):
@@ -34,12 +42,12 @@ class CheckTest(unittest.TestCase):
     def test_missing_state_fails(self):
         p = self.copy("examples/command")
         (p / "STATE.md").unlink()
-        self.assertTrue(any("STATE.md" in m for _, m in check.check(p)))
+        self.assertIn("STATE.md", messages(check.check(p)))
 
     def test_empty_next_action_fails(self):
         p = self.copy("examples/command")
         (p / "STATE.md").write_text("# STATE\n\n## Próxima ação\n- \n\n## Bloqueios\n- nenhum\n", encoding="utf-8")
-        self.assertTrue(any("Próxima ação" in m for _, m in check.check(p)))
+        self.assertIn("Próxima ação", messages(check.check(p)))
 
     def test_long_agents_and_bad_claude_warn(self):
         p = self.copy("examples/command")
@@ -47,34 +55,73 @@ class CheckTest(unittest.TestCase):
         (p / "CLAUDE.md").write_text("cópia das regras\n", encoding="utf-8")
         self.assertEqual(levels(check.check(p)), ["WARN", "WARN"])
 
+    def test_claude_md_with_extra_rules_warns(self):
+        p = self.copy("examples/command")
+        (p / "CLAUDE.md").write_text("@AGENTS.md\n- regra só do Claude\n", encoding="utf-8")
+        self.assertIn("regras próprias", messages(check.check(p)))
+
     def test_product_md_replaces_project_md(self):
         p = self.copy("examples/command")
         (p / "PROJECT.md").rename(p / "PRODUCT.md")
+        for doc in ("README.md", "ROADMAP.md"):  # os dois linkam PROJECT.md
+            text = (p / doc).read_text(encoding="utf-8").replace("(PROJECT.md)", "(PRODUCT.md)")
+            (p / doc).write_text(text, encoding="utf-8")
         self.assertEqual(check.check(p), [])
         (p / "PRODUCT.md").unlink()
-        self.assertTrue(any("PROJECT.md ou PRODUCT.md" in m for _, m in check.check(p)))
+        self.assertIn("PROJECT.md ou PRODUCT.md", messages(check.check(p)))
 
     def test_unfilled_design_fails_only_when_present(self):
         p = self.copy("examples/command")
         (p / "DESIGN.md").unlink()
+        (p / "README.md").write_text("# Command\n", encoding="utf-8")
         self.assertEqual(check.check(p), [])
         shutil.copy(ROOT / "template" / "DESIGN.md", p / "DESIGN.md")
         self.assertTrue(any(m.startswith("DESIGN.md") for _, m in check.check(p)))
 
-    def test_template_ships_guardrails(self):
-        # WATCHDOG e AUDIT são usados como estão: existem, sem marcadores, e o AGENTS.md aponta para eles.
-        agents = (ROOT / "template" / "AGENTS.md").read_text(encoding="utf-8")
-        for name in ("WATCHDOG.md", "AUDIT.md"):
-            path = ROOT / "template" / "docs" / name
-            self.assertTrue(path.is_file(), name)
-            self.assertIsNone(check.PLACEHOLDER.search(path.read_text(encoding="utf-8")), name)
-            self.assertIn(f"docs/{name}", agents)
+    def test_broken_link_fails_but_urls_and_code_blocks_are_ignored(self):
+        p = self.copy("examples/command")
+        (p / "docs" / "notas.md").write_text(
+            "[ok](../STATE.md) [web](https://x.dev) [âncora](#a) [quebrado](nao-existe.md)\n"
+            "```\n[em código](tambem-nao.md)\n```\n", encoding="utf-8")
+        found = check.check(p)
+        self.assertEqual(levels(found), ["FAIL"])
+        self.assertIn("docs/notas.md → nao-existe.md", messages(found))
 
-    def test_exit_codes(self):
+    def test_skills_must_match_folder_and_mirror(self):
+        p = self.copy("template")
+        self.assertEqual(check.check_skills(p), [])
+        (p / ".claude" / "skills" / "auditar" / "SKILL.md").write_text("divergente", encoding="utf-8")
+        self.assertIn("skills divergentes", messages(check.check_skills(p)))
+        shutil.rmtree(p / ".claude" / "skills")
+        self.assertEqual(levels(check.check_skills(p)), ["WARN"])
+        skill = p / ".agents" / "skills" / "auditar" / "SKILL.md"
+        skill.write_text(skill.read_text(encoding="utf-8").replace("name: auditar", "name: Auditar"), encoding="utf-8")
+        self.assertIn("'name' deve ser igual à pasta", messages(check.check_skills(p)))
+
+    def test_template_skills_have_no_placeholders(self):
+        for skill in (ROOT / "template" / ".agents" / "skills").glob("*/SKILL.md"):
+            self.assertIsNone(check.PLACEHOLDER.search(skill.read_text(encoding="utf-8")), skill)
+
+    def test_empty_verify_warns_outside_template(self):
+        p = self.copy("examples/command")
+        (p / ".agents" / "ideias.json").write_text('{"kit_version": "1.5.0", "verify": ""}', encoding="utf-8")
+        self.assertIn("'verify' vazio", messages(check.check(p)))
+        (p / ".agents" / "ideias.json").write_text("{quebrado", encoding="utf-8")
+        self.assertIn("JSON inválido", messages(check.check(p)))
+
+    def test_json_output_and_exit_codes(self):
         self.assertEqual(check.main([str(ROOT / "examples" / "command")]), 0)
         self.assertEqual(check.main([str(ROOT / "template")]), 1)
         self.assertEqual(check.main([str(self.tmp / "nao-existe")]), 2)
         self.assertEqual(check.main([]), 2)
+        import contextlib
+        import io
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            check.main([str(ROOT / "template"), "--json"])
+        data = json.loads(buf.getvalue())
+        self.assertEqual(data["result"], "FAIL")
+        self.assertTrue(data["findings"])
 
 
 if __name__ == "__main__":

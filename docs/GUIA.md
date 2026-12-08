@@ -23,7 +23,7 @@ O projeto funciona só com `PROJECT`, `ROADMAP`, `STATE` e `AGENTS`. O resto ent
 6. **Plano só se necessário** — `EXECUTION_PLAN` autocontido para integração ou refatoração grande.
 7. **Fatia vertical** — um caminho ponta a ponta funcionando; registre o que rodou ou `NOT_RUN`.
 8. **Revise com evidência** — `REVIEW` com commits, saída dos checks, prints, erros e regressões. Revisor diferente quando o risco for alto.
-9. **Feche o marco** — `docs/RELEASE_CHECKLIST.md`, aprovação humana quando exigida, `ROADMAP` e `STATE` sincronizados. A próxima sessão, mesmo com outra IA, começa sem depender da conversa.
+9. **Feche o marco** — skill `fechar-entrega`, aprovação humana quando exigida, `ROADMAP` e `STATE` sincronizados. A próxima sessão, mesmo com outra IA, começa sem depender da conversa.
 
 ## 3. Estados
 
@@ -43,9 +43,9 @@ Papéis, não capacidades exclusivas de um modelo. O ponto de integração são 
 - **Autoridade de produto** (pessoa): resolve trade-offs e autoriza fechar marco.
 - **Planejador**: confirma objetivo e cria ID, spec e gate.
 - **Builder**: escopo limitado, menor mudança correta, registra commits, comandos e alterações.
-- **Auditor** (outro agente ou pessoa): começa por pedido, ACs, diff e resultado dos checks; expande contexto só para testar uma hipótese; devolve `PASS` ou findings com arquivo, impacto e correção. Verifica correção, regressão, escopo, complexidade desnecessária e falso sucesso. Roteiro e severidades (CRITICAL/HIGH/MEDIUM/LOW) em `docs/AUDIT.md` do template.
+- **Auditor** (outro agente ou pessoa): começa por pedido, ACs, diff e resultado dos checks; expande contexto só para testar uma hipótese; devolve `PASS` ou findings com arquivo, impacto e correção. Verifica correção, regressão, escopo, complexidade desnecessária e falso sucesso. Roteiro e severidades (CRITICAL/HIGH/MEDIUM/LOW) na skill `auditar`.
 
-Não deixe dois agentes alterando os mesmos arquivos sem coordenação. O Builder segue `docs/WATCHDOG.md` (escopo, alto risco, regra de parada) em mudança média ou maior.
+Não deixe dois agentes alterando os mesmos arquivos sem coordenação. O Builder usa a skill `cuidar-da-execucao` (escopo, alto risco, regra de parada) em mudança média ou maior.
 
 ## 5. Prompts prontos
 
@@ -56,7 +56,7 @@ Não deixe dois agentes alterando os mesmos arquivos sem coordenação. O Builde
 > Implemente somente a FEATURE [ID], respeitando pré-condições e ACs. Se for complexa, escreva ou atualize o plano. Rode os testes pertinentes, registre resultados reais e bloqueios e atualize STATE.md. Não marque DONE sem evidência.
 
 **Auditar**
-> Siga docs/AUDIT.md. Revise a entrega [ID] a partir do pedido, dos ACs, do `git diff` e da saída dos checks. Reproduza os ACs que puder. Devolva `AUDIT RESULT: PASS` ou `FAIL` com findings (severidade, arquivo, impacto, correção). Marque NOT_RUN o que não executou.
+> Use a skill auditar. Revise a entrega [ID] a partir do pedido, dos ACs, do `git diff` e da saída dos checks. Reproduza os ACs que puder. Devolva `AUDIT RESULT: PASS` ou `FAIL` com findings (severidade, arquivo, impacto, correção). Marque NOT_RUN o que não executou.
 
 ## 6. Contexto e tokens
 
@@ -66,15 +66,17 @@ O objetivo é o máximo de sinal por token sem perder correção.
 - Localize antes de ler; prefira o trecho ao arquivo; filtre saídas grandes de testes e builds.
 - Tarefa nova e diferente: sessão nova em vez de histórico irrelevante. Trabalho longo: estado externo curto (`STATE`, plano).
 - Não corte contexto crítico para economizar: retrabalho também custa.
-- Arquivo exigido por fornecedor (`CLAUDE.md`, etc.) só aponta para `AGENTS.md`; nunca duplica regras.
+- Arquivo exigido por fornecedor só aponta para `AGENTS.md`: `CLAUDE.md` contém `@AGENTS.md`; o Gemini CLI lê `AGENTS.md` por `.gemini/settings.json`; Codex e Antigravity leem `AGENTS.md` direto. Nunca duplique regras.
+- Procedimento usado só em parte das tarefas vira skill (`.agents/skills/<nome>/SKILL.md`, espelhada em `.claude/skills/`): o agente vê só nome e descrição até precisar.
+- Regra que não pode falhar vira hook, não texto: a obediência a instruções cai ao longo da sessão (`docs/PESQUISA.md`).
 
 ## 7. Adotar em projeto existente
 
-1. **Descubra sem alterar**: leia README, docs e estrutura; liste o que já cumpre o papel de cada arquivo do kit (um `PRODUCT.md` pode ser o `PROJECT.md` — o checker aceita os dois; um guia visual existente vira o `DESIGN.md`; uma tabela "Agora" no roadmap é o `STATE.md`; guardrails próprios, como os do repositório `guardrail`, viram `docs/WATCHDOG.md` e `docs/AUDIT.md`, com o bloco de agente incorporado ao `AGENTS.md` por link e não copiado).
+1. **Descubra sem alterar**: leia README, docs e estrutura; liste o que já cumpre o papel de cada arquivo do kit (um `PRODUCT.md` pode ser o `PROJECT.md` — o checker aceita os dois; um guia visual existente vira o `DESIGN.md`; uma tabela "Agora" no roadmap é o `STATE.md`; guardrails próprios viram as skills `cuidar-da-execucao` e `auditar`; regras de agente já existentes entram no `AGENTS.md`, sem cópia em `CLAUDE.md` ou `GEMINI.md`).
 2. **Proponha um diff** antes de mover: o que entra, o que muda de lugar, o que vira histórico. Arquivos do projeto (código, decisões humanas, docs autorais) não são sobrescritos; o kit só sugere.
-3. **Corte redundância**: uma regra em um só lugar (gates no `RELEASE_CHECKLIST`, regras no `AGENTS`, estado no `STATE`); fases fechadas saem do roadmap para `docs/arquivo/`; repetidos viram link.
+3. **Corte redundância**: uma regra em um só lugar (gates na skill `fechar-entrega`, regras no `AGENTS`, estado no `STATE`); fases fechadas saem do roadmap para `docs/arquivo/`; repetidos viram link.
 4. **Preserve**: mova com `git mv`, corrija links relativos, não reescreva histórico, não apague evidência de aceite.
-5. **Verifique**: `python scripts/check.py <projeto>` limpo, links sem quebra, testes do projeto rodando.
+5. **Verifique**: `python scripts/init.py <projeto> --force` traz skills, hooks e checker sem sobrescrever nada; `python .agents/ideias/check.py .` limpo (inclui links); `verify` em `.agents/ideias.json` rodando os testes do projeto.
 
 ## 8. Segurança e limites
 

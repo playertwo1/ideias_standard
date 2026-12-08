@@ -4,37 +4,43 @@
 
 # Ideias Standard
 
-Esqueleto de documentos para projetos feitos por pessoas e agentes de IA (Claude, Codex, Gemini, Hermes…): visão, roadmap, ponto de retomada e regras curtas, mais um verificador sem dependências.
+Esqueleto de projeto para pessoas e agentes de IA (Claude Code, Codex, Antigravity/Gemini…): visão, roadmap, ponto de retomada e regras curtas no `AGENTS.md`, procedimentos como skills carregadas sob demanda, bloqueios por hook e um verificador sem dependências.
 
-Princípios: menos contexto, mais sinal · menos processo, mais verificação · primeiro provar, depois padronizar · `NOT_RUN` não é `PASS`.
+Princípios: menos contexto, mais sinal · o que não pode falhar é mecanismo, não texto · primeiro provar, depois padronizar · `NOT_RUN` não é `PASS`.
 
 ## Início rápido
 
 ```bash
 # Linux / macOS
-curl -sSL https://raw.githubusercontent.com/playertwo1/ideias_standard/main/scripts/init.py | python3 - meu-projeto
+curl -sSL https://raw.githubusercontent.com/playertwo1/ideias_standard/v1.5.0/scripts/init.py | python3 - meu-projeto
 ```
 ```powershell
 # Windows (PowerShell)
-irm https://raw.githubusercontent.com/playertwo1/ideias_standard/main/scripts/init.py | python - meu-projeto
+irm https://raw.githubusercontent.com/playertwo1/ideias_standard/v1.5.0/scripts/init.py | python - meu-projeto
 ```
 
-Com o repositório clonado: `python scripts/init.py ../meu-projeto [--name "Nome"] [--no-design] [--force]`. `--force` aceita pasta não vazia e só adiciona o que falta; nunca sobrescreve arquivo existente. Também funciona como [template do GitHub](https://github.com/playertwo1/ideias_standard/generate).
+Com o repositório clonado: `python scripts/init.py ../meu-projeto [--name "Nome"] [--minimal] [--no-design] [--force]`. O init baixa a versão fixa do kit (tag), não a `main`. `--force` aceita pasta não vazia, só adiciona o que falta e nunca sobrescreve arquivo do projeto; serve também para atualizar o kit (renova o checker e a `kit_version`). `--minimal` cria só os documentos, as pontes e o checker.
 
 ## O que o projeto recebe (`template/`)
 
-| Arquivo | Papel | Quando o agente lê |
+| Arquivo | Papel | Quem lê |
 |---|---|---|
-| `AGENTS.md` (+ `CLAUDE.md` que só o importa) | mapa, comandos e 10 regras | sempre |
-| `STATE.md` | onde paramos e a próxima ação | início de toda sessão |
-| `ROADMAP.md` | marcos; só o ativo detalhado | ao planejar |
-| `PROJECT.md` | problema, MVP e fora de escopo | ao planejar |
+| `AGENTS.md` | comandos e 7 regras | todos os agentes, sempre |
+| `CLAUDE.md` (`@AGENTS.md`), `.gemini/settings.json` | pontes: Claude Code e Gemini CLI leem o mesmo `AGENTS.md` | Claude, Gemini CLI |
+| `STATE.md` · `ROADMAP.md` · `PROJECT.md` | onde paramos · marcos · problema e MVP | início de sessão / ao planejar |
 | `DESIGN.md` | cara do app (opcional) | antes de mexer em tela |
-| `docs/WATCHDOG.md`, `docs/AUDIT.md` | limites na execução e auditoria final | mudança média ou maior |
-| `docs/RELEASE_CHECKLIST.md`, `docs/DECISIONS.md` | gates de fechamento e decisões caras | ao fechar / ao decidir |
-| `docs/templates/` | `FEATURE`, `EXECUTION_PLAN`, `REVIEW` | sob demanda |
+| `.agents/skills/` (espelho em `.claude/skills/`) | `planejar-feature`, `cuidar-da-execucao`, `auditar`, `fechar-entrega` | sob demanda (só nome e descrição até precisar) |
+| `.claude/settings.json`, `.codex/hooks.json` + `.codex/rules/`, `.agents/hooks.json` | ligam o hook `.agents/ideias/guard.py` nos três agentes | executados, não lidos |
+| `.agents/ideias.json` | `verify` (comando que prova que está pronto) e `kit_version` | hook de fim e checker |
+| `.agents/ideias/check.py` | o verificador, dentro do projeto | você e a CI do projeto |
+| `docs/DECISIONS.md` | decisões caras de desfazer | ao decidir |
 
-O projeto funciona só com `AGENTS`, `STATE`, `ROADMAP` e `PROJECT`; o resto entra quando traz valor.
+O projeto funciona só com `AGENTS`, `STATE`, `ROADMAP` e `PROJECT` (`--minimal`); o resto entra quando traz valor.
+
+### O que o hook garante
+- **Antes de comando ou leitura:** bloqueia ler `.env*` (exceto `.env.example`), `git push --force`, `git reset --hard` e `git clean -f`.
+- **Ao encerrar:** se há mudança no git e `verify` está definido, roda a verificação; falhou, o agente não encerra e recebe o erro (com trava para não prender o agente em loop).
+- Codex só aplica `.codex/` em projeto marcado como confiável. Hooks de Codex e Antigravity seguem a documentação oficial e ainda serão confirmados no piloto ([ROADMAP.md](ROADMAP.md)).
 
 ## Ciclo
 
@@ -47,13 +53,14 @@ Passo a passo, papéis, prompts prontos e adoção em projeto existente: [docs/G
 ## Verificar
 
 ```bash
-python scripts/check.py <projeto> [--strict]
+python .agents/ideias/check.py . [--strict] [--json]     # dentro do projeto
+python scripts/check.py <projeto> [--strict] [--json]    # a partir deste repositório
 ```
 
-Confere arquivos obrigatórios, marcadores de chaves duplas não preenchidos, "Próxima ação" no `STATE.md`, tamanho do `AGENTS.md`, `CLAUDE.md` importando `@AGENTS.md` e `.env` no `.gitignore`. `--strict` reprova também nos avisos.
+Confere arquivos obrigatórios, marcadores de chaves duplas não preenchidos, "Próxima ação" e data do `STATE.md`, tamanho do `AGENTS.md`, `CLAUDE.md` só com `@AGENTS.md`, `.env` no `.gitignore`, `verify` definido, skills válidas (`name` = pasta, `description` até 1024) e espelhadas, e links relativos quebrados. `--strict` reprova também nos avisos; `--json` serve a agentes e CI.
 
 ## Mais
 
-- [docs/GUIA.md](docs/GUIA.md) — como usar. [docs/PESQUISA.md](docs/PESQUISA.md) — evidências e fontes.
+- [docs/GUIA.md](docs/GUIA.md) — como usar. [docs/PESQUISA.md](docs/PESQUISA.md) — evidências e fontes oficiais.
 - [examples/command/](examples/command/) — exemplo preenchido.
-- Contribuir: uma regra só entra depois de provada em projeto real ([ROADMAP.md](ROADMAP.md)). Testar: `python -m unittest discover -s tests -v` e `python scripts/check.py template --template --strict`.
+- Contribuir: uma regra só entra depois de provada em projeto real, exceto compatibilidade com padrão de fornecedor ([AGENTS.md](AGENTS.md)). Testar: `python -m unittest discover -s tests -v` e `python scripts/check.py template --template --strict`.

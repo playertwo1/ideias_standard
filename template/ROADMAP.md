@@ -1,6 +1,6 @@
 # ROADMAP — {{nome do projeto}}
 
-**Visão:** [PROJECT.md](PROJECT.md) · **Onde paramos:** [STATE.md](STATE.md) · **Como fechar:** [docs/RELEASE_CHECKLIST.md](docs/RELEASE_CHECKLIST.md)
+**Visão:** [PROJECT.md](PROJECT.md) · **Onde paramos:** [STATE.md](STATE.md) · **Como fechar:** skill `fechar-entrega`
 
 Roadmap diz **quando e o quê**; spec diz o comportamento; plano diz como; review prova. Detalhe só o marco ativo; os demais ficam com objetivo e gate. Marco fechado sai daqui: uma linha em "Entregues" e o texto completo em `docs/arquivo/`.
 

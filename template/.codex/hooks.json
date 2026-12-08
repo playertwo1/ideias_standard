@@ -1,0 +1,27 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$(git rev-parse --show-toplevel)/.agents/ideias/guard.py\" pre codex",
+            "statusMessage": "Conferindo comando (ideias guard)"
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$(git rev-parse --show-toplevel)/.agents/ideias/guard.py\" stop codex",
+            "statusMessage": "Rodando a verificação do projeto"
+          }
+        ]
+      }
+    ]
+  }
+}

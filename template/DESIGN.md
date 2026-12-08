@@ -90,4 +90,4 @@ Controles {{px}}, cartões {{px}}, selos em cápsula. {{avatar: iniciais | foto}
 - Seguir a composição de cada tela de referência; diferenças só registradas aqui com motivo.
 - Reusar os componentes e a stack já existentes ({{ex.: React + Tailwind + shadcn}}); não copiar CDN, script ou dado ilustrativo da referência para produção.
 - Não inventar funcionalidade que a referência mostra mas o produto não tem (ex.: botões de ligação, métricas sem fonte).
-- Validar com capturas reais nas larguras-alvo, nomes longos, estados e teclado (`docs/RELEASE_CHECKLIST.md` §3).
+- Validar com capturas reais nas larguras-alvo, nomes longos, estados e teclado (skill `fechar-entrega`, §3).

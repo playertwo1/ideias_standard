@@ -11,11 +11,11 @@
 | AC-02 | {{...}} | {{...}} |
 
 ## Verificação
-- Gates de `docs/RELEASE_CHECKLIST.md`: {{G1–G8, invariantes, V1–V5 se UI}}
+- Gates da skill `fechar-entrega`: {{G1–G8, invariantes, V1–V5 se UI}}
 - Cenário real: {{...}}
 - Regressão: {{...}}
 - Escopo: sem mudança não pedida, sem teste alterado para passar: {{...}}
-- Auditoria (`docs/AUDIT.md`): {{AUDIT RESULT: PASS | FAIL; findings com severidade, local, impacto e correção}}
+- Auditoria (skill `auditar`): {{AUDIT RESULT: PASS | FAIL; findings com severidade, local, impacto e correção}}
 
 ## Resultado
 **Técnico:** {{PASS | FAIL | BLOCKED}} · **Produto:** {{APPROVED | CHANGES_REQUIRED | PENDING_HUMAN}}

@@ -1,33 +1,24 @@
 # AGENTS.md — {{nome do projeto}}
 
-Contrato curto para qualquer agente. O que não serve à maioria das tarefas vai para `docs/` e é lido sob demanda.
-
-## Fontes de verdade
-- `STATE.md` — onde paramos e a próxima ação. **Comece por aqui.**
-- `ROADMAP.md` — marcos e fila. `PROJECT.md` — problema, MVP e fora de escopo.
-- `DESIGN.md` — a cara do app; leia antes de criar ou mudar tela.
-- `docs/DECISIONS.md` — o porquê das escolhas caras. `docs/RELEASE_CHECKLIST.md` — como provar que está pronto.
-- `docs/WATCHDOG.md` — escopo, alto risco e regra de parada; leia antes de mudança média, grande ou arriscada. `docs/AUDIT.md` — auditoria final antes de declarar `DONE` uma mudança relevante.
+Comece por `STATE.md`. Procedimentos estão em skills, carregadas sob demanda: `planejar-feature`, `cuidar-da-execucao`, `auditar`, `fechar-entrega`.
 
 ## Comandos
 - Instalar: `{{comando}}`
-- Verificar tudo (lint, tipos, testes, build): `{{comando}}`
 - Rodar: `{{comando}}`
+- Verificar tudo (lint, tipos, testes, build): `python .agents/ideias/guard.py verify` — o comando fica em `.agents/ideias.json` (`verify`); o hook de fim o roda quando há mudança.
+- Conferir os documentos do kit: `python .agents/ideias/check.py .`
 
 ## Regras
-1. Leia só o necessário: localize antes de abrir, prefira o trecho ao arquivo inteiro e filtre saídas grandes.
-2. Separe fato verificado, hipótese e sugestão. Confira o código antes de afirmar que algo existe.
-3. Faça a menor mudança correta. Sem abstração para necessidade hipotética; preserve o comportamento e o trabalho existentes. Melhoria fora do pedido vira sugestão, não código; na dúvida entre mudar por suposição e preservar, preserve e investigue.
-4. Correção simples: implemente e teste. Feature média: spec curta (`docs/templates/FEATURE.md`). Mudança grande ou arriscada: também plano (`docs/templates/EXECUTION_PLAN.md`) e revisão independente (`docs/AUDIT.md`).
-5. Registre os testes que rodou e o resultado. Não executado é `NOT_RUN`, nunca `PASS`. Não altere teste para esconder bug.
-6. `DONE` só com critérios de aceite cumpridos e evidência de agora. Resposta "feito" da IA não é evidência.
-7. Exigem aprovação humana: exclusões, ações irreversíveis, deploy/produção, gastos, segredos, dados pessoais, permissões e decisões de produto. Diante delas, pare antes e explique o risco, as opções e a recomendação.
-8. Nunca versione senha, token, chave ou dado pessoal real; não os escreva em logs nem em evidências.
-9. Se plano e código divergirem, registre a diferença em `STATE.md`; não esconda a falha.
-10. Ao encerrar sessão relevante, atualize `STATE.md`: o que mudou, testes, bloqueios e **uma** próxima ação. Handoff = ID da tarefa, arquivos, testes, riscos, decisão pendente.
+1. Registre o teste que rodou e o resultado. Não executado é `NOT_RUN`, nunca `PASS`. Não altere teste para esconder bug.
+2. Marque `DONE` só com critérios de aceite cumpridos e evidência de agora. Resposta "feito" da IA não é evidência.
+3. Pare e peça aprovação humana antes de: excluir, ação irreversível, deploy/produção, gasto, segredo, dado pessoal, permissão ou decisão de produto. Explique o risco, as opções e a recomendação.
+4. Não versione nem escreva em log ou evidência senha, token, chave ou dado pessoal real.
+5. Plano e código divergiram: registre a diferença em `STATE.md`.
+6. Ao encerrar sessão relevante, atualize `STATE.md` com o que mudou, testes, bloqueios e **uma** próxima ação.
+7. `STATE.md` e `ROADMAP.md` valem mais que a memória pessoal do agente; em conflito, corrija a memória.
 
 ## Regras deste projeto
-- {{regra permanente específica, ex.: identidade canônica, política de dados, fronteira com outro sistema}}
+- {{regra permanente que o agente não descobre lendo o código: identidade canônica, política de dados, fronteira com outro sistema, armadilha conhecida}}
 
 ## Git
 - {{fluxo: ex. commits direto na main / branch + PR; quando pode fazer push}}

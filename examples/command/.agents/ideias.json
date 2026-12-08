@@ -1,0 +1,4 @@
+{
+  "kit_version": "1.5.0",
+  "verify": "./gradlew check && pytest agent/"
+}

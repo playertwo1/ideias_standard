@@ -1,0 +1,22 @@
+{
+  "ideias-guard": {
+    "PreToolUse": [
+      {
+        "matcher": ".*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 .agents/ideias/guard.py pre antigravity"
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "python3 .agents/ideias/guard.py stop antigravity",
+        "timeout": 600
+      }
+    ]
+  }
+}

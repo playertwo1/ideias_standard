@@ -1,6 +1,11 @@
-# AUDIT — auditoria final
+---
+name: auditar
+description: Auditoria independente de uma entrega antes de marcá-la DONE. Use antes de declarar concluída uma mudança relevante, ao revisar o trabalho de outro agente ou pessoa, e sempre em mudança grande ou arriscada. Devolve AUDIT RESULT PASS ou FAIL com findings por severidade.
+---
 
-Aplique antes de declarar `DONE` uma mudança relevante, e sempre na revisão independente de mudança grande ou arriscada (`AGENTS.md`, regra 4). Quem audita age como revisor independente: o objetivo não é confirmar que o agente acertou, é descobrir onde ele pode ter errado. Comece pelo pedido, pelos ACs, pelo `git diff` e pela saída dos checks; expanda o contexto só para testar uma hipótese.
+# Auditar — auditoria final
+
+Aja como revisor independente: o objetivo não é confirmar que o agente acertou, é descobrir onde ele pode ter errado. Comece pelo pedido, pelos critérios de aceite (ACs), pelo `git diff` e pela saída dos checks; expanda o contexto só para testar uma hipótese.
 
 ## 1. Escopo
 - O pedido original foi atendido de fato?
@@ -24,7 +29,7 @@ Legibilidade, simplicidade, consistência com o projeto, tratamento de erros, ca
 Segredos, tokens, credenciais, permissões excessivas, dado sensível em log, validação removida, input não tratado, operação perigosa.
 
 ## 6. Validação e git
-Rode e registre os gates G1–G4 de `docs/RELEASE_CHECKLIST.md` (testes, lint, tipos/build, diff e `git status` sem arquivo inesperado, grande, gerado ou segredo). Falha não se esconde; não executado é `NOT_RUN`. Não confunda alterações anteriores do usuário com as da tarefa.
+Rode `python .agents/ideias/guard.py verify` e registre os gates G1–G4 da skill `fechar-entrega` (testes, lint, tipos/build, diff e `git status` sem arquivo inesperado, grande, gerado ou segredo). Falha não se esconde; não executado é `NOT_RUN`. Não confunda alterações anteriores do usuário com as da tarefa.
 
 ## 7. Classificação
 - **CRITICAL** — perda de dados, vulnerabilidade, quebra grave ou comportamento destrutivo.
@@ -33,9 +38,9 @@ Rode e registre os gates G1–G4 de `docs/RELEASE_CHECKLIST.md` (testes, lint, t
 - **LOW** — melhoria recomendada que não impede o funcionamento.
 
 ## 8. Resultado
-Tarefa não está concluída só porque o código foi escrito. Está concluída quando o objetivo pedido foi atendido, a solução foi validada, não há regressão conhecida e não há alteração inexplicável no diff.
+Tarefa concluída = objetivo atendido, solução validada, sem regressão conhecida e sem alteração inexplicável no diff. Código escrito não basta.
 
-Registre na review (`docs/reviews/<ID>.md`):
+Registre em `docs/reviews/<ID>.md`, a partir do modelo [REVIEW.md](REVIEW.md) desta skill:
 
 ```text
 AUDIT RESULT: PASS
@@ -44,5 +49,4 @@ ou `AUDIT RESULT: FAIL`, com cada finding: severidade, arquivo/local, problema, 
 
 Qualquer CRITICAL ou HIGH aberto é `FAIL`. `PASS` técnico não é aceite de produto (`APPROVED` continua com a pessoa responsável). Teste verde é evidência, não prova: não aprove só porque build e testes passaram.
 
----
-Não pergunte "como provo que funciona?". Pergunte "como isso pode quebrar?" e tente falsificar a solução. Aprove só quando não encontrar problema relevante após essa tentativa.
+Pergunte "como isso pode quebrar?" e tente falsificar a solução. Aprove só quando não encontrar problema relevante após essa tentativa.

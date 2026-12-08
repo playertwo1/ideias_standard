@@ -1,6 +1,6 @@
 # Pesquisa — por que o kit é assim
 
-Síntese do manual "Roadmaps para projetos com agentes de IA" (corte em 10/10/2026). Separa documentação oficial, pesquisa revisada, preprint e relato informal. **Nenhum estudo isolado prova que este kit, Spec Kit, OpenSpec, GSD ou BMAD seja superior.** A escolha final depende de piloto local (seção 4).
+Síntese do manual "Roadmaps para projetos com agentes de IA" (corte em 10/10/2026), atualizada em 08/12/2026 com a documentação de Anthropic, OpenAI e Google e os estudos R29–R33 (próxima revisão: junho/2027). Separa documentação oficial, pesquisa revisada, preprint e relato informal. **Nenhum estudo isolado prova que este kit, Spec Kit, OpenSpec, GSD ou BMAD seja superior.** A escolha final depende de piloto local (seção 4).
 
 ## 1. O que a pesquisa ensina
 
@@ -13,6 +13,9 @@ Síntese do manual "Roadmaps para projetos com agentes de IA" (corte em 10/10/20
 | Bons resultados multiagente dependem de testes humanos e verificação explícita por subtarefa | handoff com ID, evidência, riscos e próxima ação | R17, R18, R23 |
 | Desenvolvedores experientes foram 19% mais lentos com IA no estudo de 2025; estimativas de 2026 têm viés | medir tempo até o aceite, incluindo retrabalho | R19, R20 |
 | IA amplifica as práticas que a organização já tem | o kit reforça práticas, não substitui revisão | R26 |
+| `AGENTS.md` não mudou a taxa de acerto, mas reduziu o tempo mediano em 28,6% e os tokens de saída em 16,6% | arquivo curto, com o que o agente não descobre sozinho | R29, R30 (workshop/preprint) |
+| Instrução condicional ("se X, faça Y") é menos seguida que a direta ou explicada | regras do template em forma direta | R31 (preprint) |
+| Obediência cai ao longo da sessão (~5,6% menos chance por função gerada); a estrutura do arquivo não teve efeito detectável | o que não pode falhar vira hook; não otimizar formatação | R32, R33 (preprints) |
 | Prevalência de specs em repositórios não mostra causalidade | não padronizar por moda | R24, R25 |
 
 ## 2. O que cada ferramenta ensina
@@ -20,8 +23,10 @@ Síntese do manual "Roadmaps para projetos com agentes de IA" (corte em 10/10/20
 | Ferramenta | Ideia adotada | Cuidado |
 |---|---|---|
 | GitHub Spec Kit | spec → plano → tarefas → implementar → convergir; quebrar features grandes | não abrir hierarquia gigante em tarefa pequena |
-| OpenAI Codex | `AGENTS.md` objetivo; ExecPlan autocontido para mudança grande | plano narrado não é teste feito |
-| Claude Code | explorar antes de alterar, planejar quando há incerteza, verificar | `CLAUDE.md` não replica os docs |
+| OpenAI Codex | `AGENTS.md` objetivo; ExecPlan autocontido; skills em `.agents/skills/`; hooks e rules em `.codex/` | plano narrado não é teste feito; `.codex/` só em projeto confiável; rules experimentais |
+| Claude Code | `CLAUDE.md` com `@AGENTS.md` (< 200 linhas); procedimento em skill (`.claude/skills/`); regra sem exceção em hook ou deny | memória é contexto, não configuração imposta |
+| Google Antigravity / Gemini CLI | lê `AGENTS.md` e `.agents/` (skills, rules, `hooks.json`); workflows viraram skills; Gemini CLI troca o nome do arquivo de contexto via `context.fileName` | Antigravity lê `AGENTS.md` e `GEMINI.md`: um `GEMINI.md` que importa `AGENTS.md` carrega duas vezes |
+| Agent Skills (padrão aberto) | `SKILL.md` com `name` = pasta e `description` ≤ 1024; carregamento progressivo | cada agente procura em uma pasta diferente |
 | Hermes Agent | `/plan`, `/init`, skills sob demanda | não transferir autoridade do usuário ao agente |
 | OpenSpec | spec por mudança incremental | evitar specs obsoletas proliferando |
 | GSD Core | marcos menores e continuidade por fase | processo completo não é obrigatório |
@@ -86,6 +91,25 @@ Síntese do manual "Roadmaps para projetos com agentes de IA" (corte em 10/10/20
   [Abrir fonte](https://www.reddit.com/r/ClaudeCode/comments/1pba1ud/spec_driven_development_sdd_speckit_openspec_bmad/) — Relatos de trade-offs e excesso de processo; evidência anedótica.
 - **R28 — Reddit r/ClaudeCode — 18 meses de agentic coding** | Discussão comunitária  
   [Abrir fonte](https://www.reddit.com/r/ClaudeCode/comments/1r3rb6y/18_months_of_agentic_coding_in_765_words_because/) — Relatos sobre continuidade e organização de trabalho.
+
+- **R29 — Khatri — Do Context Files Help Coding Agents? (REALM 2026)** | Artigo de workshop  
+  [Abrir fonte](https://arxiv.org/abs/2607.27250) — 288 execuções, Claude Code e Codex: estratégia de contexto não move a correção.
+- **R30 — Lulla et al. — On the Impact of AGENTS.md Files on the Efficiency of AI Coding Agents (arXiv 2026)** | Preprint  
+  [Abrir fonte](https://arxiv.org/abs/2601.20404) — 124 PRs em 10 repositórios: −28,64% de tempo mediano, −16,58% de tokens de saída, conclusão comparável.
+- **R31 — Tsuchida et al. — Do Coding Agents Follow AGENTS.md? (arXiv 2026)** | Preprint  
+  [Abrir fonte](https://arxiv.org/abs/2611.04367) — 86 tarefas: redação condicional seguida menos que prescritiva e explicativa.
+- **R32 — McMillan — Instruction Adherence in Coding Agent Configuration Files (arXiv 2026)** | Preprint  
+  [Abrir fonte](https://arxiv.org/abs/2605.10039) — 1.650 sessões de Claude Code: sem efeito da estrutura do arquivo; obediência cai ao longo da sessão (OR 0,944 por função).
+- **R33 — Voria et al. — Do They Do as They Are Told? (arXiv 2026)** | Preprint  
+  [Abrir fonte](https://arxiv.org/abs/2611.13709) — Instruções em arquivos de contexto são seguidas na maioria, mas algumas nunca são respeitadas.
+- **R34 — Anthropic — Claude Code: memória, skills, hooks e permissões** | Documentação oficial  
+  [Memória](https://code.claude.com/docs/en/memory) · [Skills](https://code.claude.com/docs/en/skills) · [Hooks](https://code.claude.com/docs/en/hooks) · [Permissões](https://code.claude.com/docs/en/permissions) · [Steering Claude Code](https://claude.com/resources/articles/steering-claude-code-skills-hooks-rules-subagents-and-more)
+- **R35 — OpenAI — Codex: AGENTS.md, skills, hooks e rules** | Documentação oficial  
+  [AGENTS.md](https://developers.openai.com/codex/guides/agents-md) · [Skills](https://developers.openai.com/codex/skills.md) · [Hooks](https://developers.openai.com/codex/hooks) · [Rules](https://developers.openai.com/codex/rules) · [Boas práticas](https://developers.openai.com/codex/learn/best-practices)
+- **R36 — Google — Antigravity e Gemini CLI** | Documentação oficial  
+  [Customization discovery](https://antigravity.google/docs/customization-discovery/) · [Hooks](https://antigravity.google/docs/hooks/) · [Workflows → skills](https://antigravity.google/docs/migration/workflows-to-skills/) · [GEMINI.md](https://geminicli.com/docs/cli/gemini-md/) · [Android Studio + AGENTS.md](https://developer.android.com/studio/gemini/agent-files)
+- **R37 — Padrões abertos: AGENTS.md (Agentic AI Foundation / Linux Foundation) e Agent Skills** | Especificação  
+  [agents.md](https://agents.md) · [agentskills.io/specification](https://agentskills.io/specification)
 
 ## 4. Protocolo comparativo (antes de padronizar mudanças no kit)
 
