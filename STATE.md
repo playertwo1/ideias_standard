@@ -4,14 +4,15 @@
 
 ## O que funciona hoje (confirmado no código)
 - `template/` com documentos, 4 skills (`.agents/skills/` + espelho `.claude/skills/`), hook `.agents/ideias/guard.py` ligado em Claude, Codex e Antigravity, e pontes (`CLAUDE.md`, `.gemini/settings.json`).
-- `scripts/init.py` baixa a tag `v1.5.0`, copia o checker para o projeto, grava `kit_version`; `--minimal`, `--no-design`, `--force` (atualiza sem sobrescrever).
-- `scripts/check.py`: arquivos, marcadores, `STATE.md`, `CLAUDE.md`, skills e espelho, `verify`, links quebrados, `--json`.
+- `scripts/init.py` baixa a tag `v1.5.0`, copia o checker para o projeto, grava `kit_version`; `--minimal`, `--no-design`, `--force` (atualiza `check.py`, `guard.py` e `kit_version` sem sobrescrever arquivos do projeto, com erros categorizados e acionáveis).
+- `scripts/check.py`: CLI via `argparse` (rejeita flags desconhecidas, suporta `-h`/`--help`), leitura segura UTF-8 sem traceback em arquivos inválidos/ilegíveis, saída de texto alinhada com `--strict` e `--json`, arquivos, marcadores, `STATE.md`, `CLAUDE.md`, skills e espelho, `verify`, links quebrados.
 - CI em Ubuntu e Windows, Python 3.11–3.13.
 
 ## Última atividade
+- 2026-12-17: endurecimento de `scripts/check.py` e `scripts/init.py` (parsing via `argparse`, `--strict` coerente no texto e JSON, leitura segura de arquivos UTF-8/OSError, `--force` atualizando `check.py` e `guard.py`, falha explícita em `.agents/ideias.json` inválido e erros categorizados).
 - 2026-12-17: `template/.agents/ideias/guard.py` atualizado com tokenização shell e parsing de subcomandos/flags do `git`, além de novos testes em `tests/test_guard.py`.
 - v1.5.0 (2026-12-08): alinhamento com Claude Code, Codex e Antigravity/Gemini; decisões em `docs/questionario/2026-12-08-v1-5-alinhamento.md`.
-- Testes: `python -m unittest discover -s tests -v` → PASS (28); `check.py` em `examples/command --strict`, `template --template --strict` e `. --strict` → PASS.
+- Testes: `python -m unittest discover -s tests -v` → PASS (36); `check.py` em `examples/command --strict`, `template --template --strict` e `. --strict` → PASS.
 - Hooks: lógica testada por unidade (bloqueios e hook de fim). Disparo real dentro de Claude Code, Codex e Antigravity → NOT_RUN.
 
 ## Próxima ação

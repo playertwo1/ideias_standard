@@ -19,7 +19,7 @@ curl -sSL https://raw.githubusercontent.com/playertwo1/ideias_standard/v1.5.0/sc
 irm https://raw.githubusercontent.com/playertwo1/ideias_standard/v1.5.0/scripts/init.py | python - meu-projeto
 ```
 
-Com o repositório clonado: `python scripts/init.py ../meu-projeto [--name "Nome"] [--minimal] [--no-design] [--force]`. O init baixa a versão fixa do kit (tag), não a `main`. `--force` aceita pasta não vazia, só adiciona o que falta e nunca sobrescreve arquivo do projeto; serve também para atualizar o kit (renova o checker e a `kit_version`). `--minimal` cria só os documentos, as pontes e o checker.
+Com o repositório clonado: `python scripts/init.py ../meu-projeto [--name "Nome"] [--minimal] [--no-design] [--force]`. O init baixa a versão fixa do kit (tag), não a `main`. `--force` aceita pasta não vazia, só adiciona o que falta e nunca sobrescreve arquivo do projeto; serve também para atualizar o kit (renova `check.py`, `guard.py` e a `kit_version`). `--minimal` cria só os documentos, as pontes e o checker.
 
 ## O que o projeto recebe (`template/`)
 
