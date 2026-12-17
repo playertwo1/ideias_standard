@@ -5,6 +5,7 @@ Uso: python check.py <projeto> [--template] [--strict] [--json]
 Saída: 0 OK, 1 falhou (ou aviso com --strict), 2 erro de uso.
 Não substitui testes, lint ou build do projeto.
 """
+import argparse
 import json
 import re
 import subprocess
@@ -24,6 +25,27 @@ SKILL_NAME = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 SKILL_MIRRORS = (".agents/skills", ".claude/skills")  # Codex/Antigravity e Claude Code
 
 
+def read_utf8(
+    path: Path,
+    root: Path,
+    found: list[tuple[str, str]] | None = None,
+    seen_errors: set[str] | None = None,
+) -> str | None:
+    rel = path.relative_to(root).as_posix()
+    try:
+        return path.read_text(encoding="utf-8")
+    except UnicodeDecodeError:
+        msg = f"{rel}: arquivo não está em UTF-8; converta para UTF-8 e tente novamente"
+    except OSError as err:
+        detail = err.strerror or str(err)
+        msg = f"{rel}: erro ao ler arquivo ({detail}); verifique permissões e se o arquivo está acessível"
+    if found is not None and (seen_errors is None or rel not in seen_errors):
+        found.append(("FAIL", msg))
+        if seen_errors is not None:
+            seen_errors.add(rel)
+    return None
+
+
 def markdown_files(root: Path):
     for path in sorted(root.rglob("*.md")):
         rel = path.relative_to(root).parts
@@ -31,10 +53,17 @@ def markdown_files(root: Path):
             yield path
 
 
-def broken_links(root: Path) -> list[str]:
+def broken_links(
+    root: Path,
+    found: list[tuple[str, str]] | None = None,
+    seen_errors: set[str] | None = None,
+) -> list[str]:
     bad = []
     for md in markdown_files(root):
-        text = re.sub(r"```.*?```", "", md.read_text(encoding="utf-8"), flags=re.S)
+        raw = read_utf8(md, root, found, seen_errors)
+        if raw is None:
+            continue
+        text = re.sub(r"```.*?```", "", raw, flags=re.S)
         for target in LINK.findall(text):
             if re.match(r"^[a-z][a-z0-9+.-]*:", target, re.I) or target.startswith("#") or "{{" in target:
                 continue
@@ -56,17 +85,21 @@ def frontmatter(text: str) -> dict:
     return fields
 
 
-def check_skills(root: Path) -> list[tuple[str, str]]:
+def check_skills(root: Path, seen_errors: set[str] | None = None) -> list[tuple[str, str]]:
     found = []
     trees = {m: root / m for m in SKILL_MIRRORS if (root / m).is_dir()}
     for mirror, tree in trees.items():
         for skill in sorted(p for p in tree.iterdir() if p.is_dir()):
             md = skill / "SKILL.md"
-            fm = frontmatter(md.read_text(encoding="utf-8")) if md.is_file() else {}
             where = f"{mirror}/{skill.name}"
             if not md.is_file():
                 found.append(("FAIL", f"{where}: falta SKILL.md"))
-            elif fm.get("name") != skill.name or not SKILL_NAME.match(skill.name) or len(skill.name) > 64:
+                continue
+            raw = read_utf8(md, root, found, seen_errors)
+            if raw is None:
+                continue
+            fm = frontmatter(raw)
+            if fm.get("name") != skill.name or not SKILL_NAME.match(skill.name) or len(skill.name) > 64:
                 found.append(("FAIL", f"{where}/SKILL.md: 'name' deve ser igual à pasta (a-z, 0-9, hífen; até 64)"))
             elif not 1 <= len(fm.get("description", "")) <= 1024:
                 found.append(("FAIL", f"{where}/SKILL.md: 'description' de 1 a 1024 caracteres é obrigatória"))
@@ -77,7 +110,16 @@ def check_skills(root: Path) -> list[tuple[str, str]]:
         files = lambda t: {p.relative_to(t).as_posix() for p in t.rglob("*") if p.is_file() and "__pycache__" not in p.parts}
         for rel in sorted(files(a) | files(c)):
             pa, pc = a / rel, c / rel
-            if not (pa.is_file() and pc.is_file() and pa.read_bytes() == pc.read_bytes()):
+            if not (pa.is_file() and pc.is_file()):
+                found.append(("FAIL", f"skills divergentes: .agents/skills/{rel} ≠ .claude/skills/{rel} (a fonte é .agents/skills/)"))
+                continue
+            try:
+                same = pa.read_bytes() == pc.read_bytes()
+            except OSError as err:
+                detail = err.strerror or str(err)
+                found.append(("FAIL", f".agents/skills/{rel}: erro ao comparar espelho de skills ({detail}); verifique permissões"))
+                continue
+            if not same:
                 found.append(("FAIL", f"skills divergentes: .agents/skills/{rel} ≠ .claude/skills/{rel} (a fonte é .agents/skills/)"))
     return found
 
@@ -100,6 +142,7 @@ def last_commit_date(root: Path) -> str | None:
 
 def check(root: Path, template: bool = False) -> list[tuple[str, str]]:
     found: list[tuple[str, str]] = []
+    seen_errors: set[str] = set()
     present = []
     for names in CORE:
         hit = next((n for n in names if (root / n).is_file()), None)
@@ -110,69 +153,96 @@ def check(root: Path, template: bool = False) -> list[tuple[str, str]]:
     present += [n for n in OPTIONAL if (root / n).is_file()]
     if not template:
         for name in present:
-            n = sum(1 for line in (root / name).read_text(encoding="utf-8").splitlines() if PLACEHOLDER.search(line))
+            text = read_utf8(root / name, root, found, seen_errors)
+            if text is None:
+                continue
+            n = sum(1 for line in text.splitlines() if PLACEHOLDER.search(line))
             if n:
                 found.append(("FAIL", f"{name}: {n} linha(s) com {{{{placeholder}}}} não preenchido"))
     state = root / "STATE.md"
     if state.is_file():
-        text = state.read_text(encoding="utf-8")
-        m = NEXT_ACTION.search(text)
-        rest = text[m.end():].split("\n#", 1)[0] if m else ""
-        if not m or not any(l.strip().lstrip("-* ").strip() for l in rest.splitlines()[1:]):
-            found.append(("FAIL", "STATE.md: falta a seção 'Próxima ação' preenchida"))
-        updated = UPDATED.search(text)
-        committed = None if template else last_commit_date(root)
-        if updated and committed and updated.group(1) < committed:
-            found.append(("WARN", f"STATE.md: atualizado em {updated.group(1)}, último commit em {committed}; confira se ainda é o estado atual"))
+        text = read_utf8(state, root, found, seen_errors)
+        if text is not None:
+            m = NEXT_ACTION.search(text)
+            rest = text[m.end():].split("\n#", 1)[0] if m else ""
+            if not m or not any(l.strip().lstrip("-* ").strip() for l in rest.splitlines()[1:]):
+                found.append(("FAIL", "STATE.md: falta a seção 'Próxima ação' preenchida"))
+            updated = UPDATED.search(text)
+            committed = None if template else last_commit_date(root)
+            if updated and committed and updated.group(1) < committed:
+                found.append(("WARN", f"STATE.md: atualizado em {updated.group(1)}, último commit em {committed}; confira se ainda é o estado atual"))
     agents = root / "AGENTS.md"
-    if agents.is_file() and len(agents.read_text(encoding="utf-8").splitlines()) > AGENTS_MAX_LINES:
-        found.append(("WARN", f"AGENTS.md: mais de {AGENTS_MAX_LINES} linhas; mova procedimentos para skills"))
+    if agents.is_file():
+        text = read_utf8(agents, root, found, seen_errors)
+        if text is not None and len(text.splitlines()) > AGENTS_MAX_LINES:
+            found.append(("WARN", f"AGENTS.md: mais de {AGENTS_MAX_LINES} linhas; mova procedimentos para skills"))
     claude = root / "CLAUDE.md"
     if claude.is_file():
-        lines = [l.strip() for l in claude.read_text(encoding="utf-8").splitlines() if l.strip() and not l.startswith("<!--")]
-        if "@AGENTS.md" not in lines:
-            found.append(("WARN", "CLAUDE.md: deveria só importar @AGENTS.md, sem duplicar regras"))
-        elif len(lines) > 1:
-            found.append(("WARN", "CLAUDE.md: além de @AGENTS.md há regras próprias; mova-as para AGENTS.md"))
+        text = read_utf8(claude, root, found, seen_errors)
+        if text is not None:
+            lines = [l.strip() for l in text.splitlines() if l.strip() and not l.startswith("<!--")]
+            if "@AGENTS.md" not in lines:
+                found.append(("WARN", "CLAUDE.md: deveria só importar @AGENTS.md, sem duplicar regras"))
+            elif len(lines) > 1:
+                found.append(("WARN", "CLAUDE.md: além de @AGENTS.md há regras próprias; mova-as para AGENTS.md"))
     gitignore = root / ".gitignore"
-    if not gitignore.is_file() or ".env" not in gitignore.read_text(encoding="utf-8"):
+    if not gitignore.is_file():
         found.append(("WARN", ".gitignore: não ignora .env (risco de versionar segredo)"))
+    else:
+        text = read_utf8(gitignore, root, found, seen_errors)
+        if text is not None and ".env" not in text:
+            found.append(("WARN", ".gitignore: não ignora .env (risco de versionar segredo)"))
     config = root / ".agents" / "ideias.json"
     if config.is_file():
-        try:
-            data = json.loads(config.read_text(encoding="utf-8"))
-        except ValueError as err:
-            found.append(("FAIL", f".agents/ideias.json: JSON inválido ({err})"))
-        else:
-            if not template and not str(data.get("verify", "")).strip():
-                found.append(("WARN", ".agents/ideias.json: 'verify' vazio; o hook de fim não roda a verificação"))
-    found += check_skills(root)
-    found += [("FAIL", f"link quebrado: {b}") for b in broken_links(root)]
+        raw = read_utf8(config, root, found, seen_errors)
+        if raw is not None:
+            try:
+                data = json.loads(raw)
+            except ValueError as err:
+                found.append(("FAIL", f".agents/ideias.json: JSON inválido ({err})"))
+            else:
+                if not isinstance(data, dict):
+                    found.append(("FAIL", ".agents/ideias.json: JSON deve ser um objeto ({...})"))
+                elif not template and not str(data.get("verify", "")).strip():
+                    found.append(("WARN", ".agents/ideias.json: 'verify' vazio; o hook de fim não roda a verificação"))
+    found += check_skills(root, seen_errors)
+    found += [("FAIL", f"link quebrado: {b}") for b in broken_links(root, found, seen_errors)]
     return found
 
 
 def main(argv: list[str]) -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-    args = [a for a in argv if not a.startswith("--")]
-    if len(args) != 1:
-        print(__doc__.strip(), file=sys.stderr)
-        return 2
-    root = Path(args[0])
+    if hasattr(sys.stderr, "reconfigure"):
+        sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+    parser = argparse.ArgumentParser(
+        description="Confere se um projeto segue o kit do Ideias Standard (somente leitura).",
+        prog="check.py",
+        allow_abbrev=False,
+    )
+    parser.add_argument("projeto", type=Path, help="Caminho da pasta do projeto a verificar")
+    parser.add_argument("--template", action="store_true", help="Permite placeholders e verify vazio (modo template)")
+    parser.add_argument("--strict", action="store_true", help="Reprova também quando houver avisos (WARN)")
+    parser.add_argument("--json", action="store_true", dest="json_output", help="Emite resultado estruturado em JSON")
+    try:
+        args = parser.parse_args(argv)
+    except SystemExit as e:
+        return 2 if e.code != 0 else 0
+    root = args.projeto
     if not root.is_dir():
         print(f"erro: pasta não encontrada: {root}", file=sys.stderr)
         return 2
-    found = check(root, template="--template" in argv)
+    found = check(root, template=args.template)
     fails = sum(1 for level, _ in found if level == "FAIL")
     warns = len(found) - fails
-    code = 1 if fails or (warns and "--strict" in argv) else 0
-    if "--json" in argv:
+    code = 1 if fails or (warns and args.strict) else 0
+    if args.json_output:
         print(json.dumps({"result": "FAIL" if code else "PASS", "root": str(root), "fails": fails, "warns": warns,
                           "findings": [{"level": l, "message": m} for l, m in found]}, ensure_ascii=False, indent=2))
         return code
     for level, msg in found:
         print(f"{level} {msg}")
-    print(f"{'FAIL' if fails else 'PASS'} {root}: {fails} falha(s), {warns} aviso(s)")
+    print(f"{'FAIL' if code else 'PASS'} {root}: {fails} falha(s), {warns} aviso(s)")
     return code
 
 

@@ -1,9 +1,12 @@
+import contextlib
+import io
 import json
 import shutil
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -114,14 +117,87 @@ class CheckTest(unittest.TestCase):
         self.assertEqual(check.main([str(ROOT / "template")]), 1)
         self.assertEqual(check.main([str(self.tmp / "nao-existe")]), 2)
         self.assertEqual(check.main([]), 2)
-        import contextlib
-        import io
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
             check.main([str(ROOT / "template"), "--json"])
         data = json.loads(buf.getvalue())
         self.assertEqual(data["result"], "FAIL")
         self.assertTrue(data["findings"])
+
+    def test_strict_prints_fail_on_warnings_in_text_and_json_modes(self):
+        p = self.copy("examples/command")
+        (p / "CLAUDE.md").write_text("@AGENTS.md\n- regra extra\n", encoding="utf-8")
+
+        out_normal = io.StringIO()
+        with contextlib.redirect_stdout(out_normal):
+            code_normal = check.main([str(p)])
+        self.assertEqual(code_normal, 0)
+        self.assertIn(f"PASS {p}: 0 falha(s), 1 aviso(s)", out_normal.getvalue())
+
+        out_strict = io.StringIO()
+        with contextlib.redirect_stdout(out_strict):
+            code_strict = check.main([str(p), "--strict"])
+        self.assertEqual(code_strict, 1)
+        self.assertIn(f"FAIL {p}: 0 falha(s), 1 aviso(s)", out_strict.getvalue())
+        self.assertNotIn(f"PASS {p}:", out_strict.getvalue())
+
+        out_json = io.StringIO()
+        with contextlib.redirect_stdout(out_json):
+            code_json = check.main([str(p), "--strict", "--json"])
+        self.assertEqual(code_json, 1)
+        data = json.loads(out_json.getvalue())
+        self.assertEqual(data["result"], "FAIL")
+        self.assertEqual(data["fails"], 0)
+        self.assertEqual(data["warns"], 1)
+
+    def test_unknown_flag_exits_2_and_help_exits_0(self):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            code = check.main([str(ROOT / "examples" / "command"), "--stric"])
+        self.assertEqual(code, 2)
+        self.assertIn("--stric", err.getvalue())
+
+        for flag in ("-h", "--help"):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = check.main([flag])
+            self.assertEqual(code, 0)
+            self.assertIn("--strict", out.getvalue())
+
+    def test_non_utf8_files_emit_structured_fail_without_traceback(self):
+        p = self.copy("examples/command")
+        latin1_bytes = "Ação com ç e ã\n".encode("latin-1")
+        (p / "docs" / "latin1.md").write_bytes(latin1_bytes)
+        (p / "STATE.md").write_bytes(latin1_bytes)
+        (p / ".gitignore").write_bytes(latin1_bytes)
+        (p / ".agents" / "ideias.json").write_bytes(latin1_bytes)
+
+        out = io.StringIO()
+        err = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = check.main([str(p)])
+        self.assertEqual(code, 1)
+        self.assertEqual(err.getvalue(), "")
+        output = out.getvalue()
+        for rel in ("docs/latin1.md", "STATE.md", ".gitignore", ".agents/ideias.json"):
+            self.assertIn(f"FAIL {rel}: arquivo não está em UTF-8", output)
+        self.assertEqual(output.count("FAIL STATE.md: arquivo não está em UTF-8"), 1)
+
+    def test_non_utf8_skill_emits_fail(self):
+        p = self.copy("template")
+        skill_md = p / ".agents" / "skills" / "auditar" / "SKILL.md"
+        skill_md.write_bytes("descrição inválida\n".encode("latin-1"))
+        found = check.check(p, template=True)
+        self.assertIn("FAIL", levels(found))
+        self.assertIn(".agents/skills/auditar/SKILL.md: arquivo não está em UTF-8", messages(found))
+
+    def test_oserror_emits_fail_without_traceback(self):
+        p = self.copy("examples/command")
+        with mock.patch.object(Path, "read_text", side_effect=PermissionError(13, "Permission denied")):
+            found_os = check.check(p)
+        self.assertTrue(found_os)
+        self.assertTrue(all(lvl == "FAIL" for lvl, _ in found_os))
+        self.assertIn("erro ao ler arquivo", messages(found_os))
 
 
 if __name__ == "__main__":

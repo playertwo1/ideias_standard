@@ -8,21 +8,25 @@ Execução remota direta (sem clonar; baixa a versão fixa do kit, não a main):
   curl -sSL https://raw.githubusercontent.com/playertwo1/ideias_standard/v1.5.0/scripts/init.py | python3 - meu-projeto
   irm https://raw.githubusercontent.com/playertwo1/ideias_standard/v1.5.0/scripts/init.py | python - meu-projeto
 """
+import argparse
 import io
 import json
 import os
 import sys
 import zipfile
 from pathlib import Path
+from urllib.error import URLError
 from urllib.request import Request, urlopen
 
 KIT_VERSION = "1.5.0"  # igual ao arquivo VERSION (conferido nos testes)
 REPO_ZIP_URL = f"https://github.com/playertwo1/ideias_standard/archive/refs/tags/v{KIT_VERSION}.zip"
 CHECKER_DEST = ".agents/ideias/check.py"
+GUARD_DEST = ".agents/ideias/guard.py"
+KIT_MANAGED = {CHECKER_DEST, GUARD_DEST}
 CONFIG = ".agents/ideias.json"
 # --minimal: documentos obrigatórios, pontes de contexto, checker e o executor do verify (sem skills nem hooks).
 MINIMAL = {"README.md", "AGENTS.md", "CLAUDE.md", "PROJECT.md", "ROADMAP.md", "STATE.md",
-           ".gitignore", ".editorconfig", ".gemini/settings.json", CHECKER_DEST, CONFIG, ".agents/ideias/guard.py"}
+           ".gitignore", ".editorconfig", ".gemini/settings.json", CHECKER_DEST, CONFIG, GUARD_DEST}
 HOOK_CONFIGS = {".claude/settings.json", ".codex/hooks.json", ".agents/hooks.json"}
 
 
@@ -56,6 +60,8 @@ def remote_files():
         data = resp.read()
     with zipfile.ZipFile(io.BytesIO(data)) as zf:
         names = zf.namelist()
+        if not names:
+            raise zipfile.BadZipFile("arquivo ZIP vazio")
         top = names[0].split("/", 1)[0] + "/"
         for member in names:
             if member.endswith("/") or not wanted(member):
@@ -77,17 +83,30 @@ def adapt(rel: str, data: bytes, project_name: bytes) -> bytes:
 def stamp_version(path: Path) -> None:
     """Atualiza kit_version num .agents/ideias.json existente, preservando o resto (ex.: verify)."""
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return
+        raw = path.read_text(encoding="utf-8")
+    except UnicodeDecodeError as err:
+        raise ValueError(
+            f"{CONFIG} não está em UTF-8 ({path}). Converta o arquivo para UTF-8 e execute novamente com --force."
+        ) from err
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError as err:
+        raise ValueError(
+            f"{CONFIG} contém JSON inválido ({err.msg}, linha {err.lineno}, coluna {err.colno}). "
+            f"Corrija a sintaxe em {path} e execute novamente com --force."
+        ) from err
+    if not isinstance(data, dict):
+        raise ValueError(
+            f"{CONFIG} deve conter um objeto JSON ({{...}}). Corrija {path} e execute novamente com --force."
+        )
     if data.get("kit_version") != KIT_VERSION:
         data["kit_version"] = KIT_VERSION
         path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
 def init_project(dest: Path, name: str | None = None, no_design: bool = False, force: bool = False,
-                 minimal: bool = False) -> list[str]:
-    """Cria os arquivos do template em dest. Nunca sobrescreve: devolve os que já existiam e foram mantidos."""
+                 minimal: bool = False, updated: list[str] | None = None) -> list[str]:
+    """Cria os arquivos do template em dest. Nunca sobrescreve arquivos do projeto: devolve os que foram mantidos."""
     if dest.exists() and any(dest.iterdir()) and not force:
         raise ValueError(f"pasta de destino não está vazia: {dest}. Use --force para adicionar só os arquivos que faltam.")
 
@@ -102,8 +121,10 @@ def init_project(dest: Path, name: str | None = None, no_design: bool = False, f
         if target.exists():
             if rel == CONFIG:
                 stamp_version(target)
-            elif rel == CHECKER_DEST:
-                target.write_bytes(data)  # o checker é do kit, não do projeto: sempre atualiza
+            elif rel in KIT_MANAGED:
+                target.write_bytes(data)  # scripts do kit (check.py e guard.py): sempre atualizam no --force
+                if updated is not None:
+                    updated.append(rel)
                 continue
             kept.append(rel)
             continue
@@ -115,30 +136,79 @@ def init_project(dest: Path, name: str | None = None, no_design: bool = False, f
 def main(argv: list[str]) -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-    import argparse
+    if hasattr(sys.stderr, "reconfigure"):
+        sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
     parser = argparse.ArgumentParser(
         description="Inicializa (ou atualiza com --force) um projeto com o template do Ideias Standard.",
         prog="init.py",
+        allow_abbrev=False,
     )
     parser.add_argument("dest", type=Path, help="Caminho da pasta do projeto")
     parser.add_argument("--name", type=str, default=None, help="Nome do projeto (padrão: nome da pasta)")
     parser.add_argument("--minimal", action="store_true", help="Só documentos obrigatórios, pontes e checker (sem skills nem hooks)")
     parser.add_argument("--no-design", action="store_true", help="Não incluir DESIGN.md (projetos sem interface)")
-    parser.add_argument("--force", action="store_true", help="Permite destino não vazio; arquivos existentes são mantidos")
+    parser.add_argument(
+        "--force",
+        action="store_true",
+        help="Permite destino não vazio; mantém arquivos do projeto e atualiza check.py, guard.py e kit_version",
+    )
 
     try:
         args = parser.parse_args(argv)
     except SystemExit as e:
         return 2 if e.code != 0 else 0
 
+    updated: list[str] = []
     try:
-        kept = init_project(args.dest, name=args.name, no_design=args.no_design, force=args.force, minimal=args.minimal)
-    except Exception as err:
+        kept = init_project(
+            args.dest,
+            name=args.name,
+            no_design=args.no_design,
+            force=args.force,
+            minimal=args.minimal,
+            updated=updated,
+        )
+    except (URLError, TimeoutError) as err:
+        detail = f"HTTP {err.code} ({err.reason})" if hasattr(err, "code") else str(getattr(err, "reason", err))
+        print(
+            f"erro de rede ao baixar o kit ({REPO_ZIP_URL}): {detail}.\n"
+            "Próximo passo: verifique sua conexão com a internet/proxy e tente novamente, "
+            "ou clone o repositório e execute `python scripts/init.py` localmente.",
+            file=sys.stderr,
+        )
+        return 1
+    except zipfile.BadZipFile as err:
+        print(
+            f"erro: o arquivo ZIP do kit baixado está corrompido ou inválido ({err}).\n"
+            "Próximo passo: tente executar novamente; se persistir, clone o repositório "
+            "e execute `python scripts/init.py` localmente.",
+            file=sys.stderr,
+        )
+        return 1
+    except json.JSONDecodeError as err:
+        print(
+            f"erro: JSON inválido em {CONFIG} ({err.msg}, linha {err.lineno}, coluna {err.colno}).\n"
+            f"Próximo passo: corrija a sintaxe de {CONFIG} e execute novamente com --force.",
+            file=sys.stderr,
+        )
+        return 1
+    except OSError as err:
+        where = f" ({err.filename})" if err.filename else ""
+        detail = err.strerror or str(err)
+        print(
+            f"erro de sistema de arquivos{where}: {detail}.\n"
+            "Próximo passo: verifique permissões de leitura/escrita, espaço em disco e se o caminho está acessível.",
+            file=sys.stderr,
+        )
+        return 1
+    except ValueError as err:
         print(f"erro: {err}", file=sys.stderr)
         return 1
 
     print(f"PASS: projeto inicializado em {args.dest.resolve()} (kit {KIT_VERSION})")
+    for rel in sorted(updated):
+        print(f"atualizado (kit): {rel}")
     for rel in kept:
         print(f"mantido (já existia): {rel}")
     print("Próximo passo: preencha PROJECT.md, AGENTS.md e STATE.md, defina \"verify\" em .agents/ideias.json"

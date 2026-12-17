@@ -1,10 +1,15 @@
+import contextlib
+import io
 import json
 import os
 import shutil
 import sys
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
+from unittest import mock
+from urllib.error import URLError
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -70,14 +75,69 @@ class InitTest(unittest.TestCase):
         (dest / ".agents/ideias").mkdir(parents=True)
         (dest / ".agents/ideias.json").write_text('{"kit_version": "1.4.0", "verify": "make test"}', encoding="utf-8")
         (dest / ".agents/ideias/check.py").write_text("# velho", encoding="utf-8")
-        kept = init.init_project(dest, force=True, no_design=True)
+        (dest / ".agents/ideias/guard.py").write_text("# guard velho", encoding="utf-8")
+        updated = []
+        kept = init.init_project(dest, force=True, no_design=True, updated=updated)
         self.assertTrue((dest / "PROJECT.md").is_file())
         self.assertEqual(sorted(kept), [".agents/ideias.json", "README.md"])
+        self.assertEqual(sorted(updated), [".agents/ideias/check.py", ".agents/ideias/guard.py"])
         self.assertEqual((dest / "README.md").read_text(encoding="utf-8"), "meu readme")
         self.assertEqual((dest / "DESIGN.md").read_text(encoding="utf-8"), "meu design")
         config = json.loads((dest / ".agents/ideias.json").read_text(encoding="utf-8"))
         self.assertEqual(config, {"kit_version": init.KIT_VERSION, "verify": "make test"})
         self.assertEqual((dest / ".agents/ideias/check.py").read_bytes(), (ROOT / "scripts/check.py").read_bytes())
+        self.assertEqual(
+            (dest / ".agents/ideias/guard.py").read_bytes(),
+            (ROOT / "template/.agents/ideias/guard.py").read_bytes(),
+        )
+
+    def test_force_cli_reports_updated_and_kept_files(self):
+        dest = self.tmp / "upgrade_cli"
+        init.init_project(dest)
+        (dest / ".agents/ideias/check.py").write_text("# velho", encoding="utf-8")
+        (dest / ".agents/ideias/guard.py").write_text("# guard velho", encoding="utf-8")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = init.main([str(dest), "--force"])
+        self.assertEqual(code, 0)
+        stdout = out.getvalue()
+        self.assertIn("atualizado (kit): .agents/ideias/check.py", stdout)
+        self.assertIn("atualizado (kit): .agents/ideias/guard.py", stdout)
+        self.assertIn("mantido (já existia): README.md", stdout)
+        self.assertNotIn("mantido (já existia): .agents/ideias/guard.py", stdout)
+
+    def test_force_fails_on_malformed_ideias_json(self):
+        dest = self.tmp / "bad_json"
+        init.init_project(dest)
+        (dest / ".agents/ideias.json").write_text("{quebrado", encoding="utf-8")
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            code = init.main([str(dest), "--force"])
+        self.assertEqual(code, 1)
+        self.assertIn(".agents/ideias.json", err.getvalue())
+        self.assertIn("JSON inválido", err.getvalue())
+
+        (dest / ".agents/ideias.json").write_text("[]", encoding="utf-8")
+        err_list = io.StringIO()
+        with contextlib.redirect_stderr(err_list):
+            code_list = init.main([str(dest), "--force"])
+        self.assertEqual(code_list, 1)
+        self.assertIn("objeto JSON", err_list.getvalue())
+
+    def test_categorized_errors_print_recovery_messages(self):
+        dest = self.tmp / "err_projeto"
+        cases = [
+            (URLError("connection refused"), "erro de rede"),
+            (zipfile.BadZipFile("not a zip"), "ZIP"),
+            (OSError(13, "Permission denied", str(dest)), "erro de sistema de arquivos"),
+        ]
+        for exc, expected in cases:
+            err = io.StringIO()
+            with mock.patch.object(init, "init_project", side_effect=exc), contextlib.redirect_stderr(err):
+                code = init.main([str(dest)])
+            self.assertEqual(code, 1)
+            self.assertIn(expected, err.getvalue())
+            self.assertIn("Próximo passo:", err.getvalue())
 
     def test_cli_exit_codes(self):
         dest = self.tmp / "cli_projeto"
