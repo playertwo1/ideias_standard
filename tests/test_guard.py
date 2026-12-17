@@ -23,23 +23,41 @@ def read(path):
 class PreToolTest(unittest.TestCase):
     def test_blocks_secret_reads(self):
         for event in (bash("cat .env"), bash("type config\\.env.local"), bash("grep KEY .env.production"),
+                      bash("cat .env.production.local"), bash("grep SECRET .env.development.local"),
+                      bash('cat ".env.production.local"'), bash("FOO=1 cat .env.local"),
                       read("C:\\proj\\.env.local"), read("/proj/.env"),
                       {"toolCall": {"name": "run_command", "args": {"CommandLine": "Get-Content .env"}}},
                       {"toolCall": {"name": "view_file", "args": {"AbsolutePath": "/proj/.env"}}}):
             self.assertIsNotNone(guard.find_violation(event), event)
 
     def test_allows_examples_and_mentions(self):
-        for event in (bash("cat .env.example"), read("/proj/.env.example"), read("/proj/.envrc"),
+        for event in (bash("cat .env.example"), bash("cat .env.sample"), bash("cat .env.template"),
+                      bash("cat .envrc"), read("/proj/.env.example"), read("/proj/.env.sample"),
+                      read("/proj/.env.template"), read("/proj/.envrc"),
                       bash("echo .env >> .gitignore"), bash("git add .gitignore"),
                       {"tool_name": "Write", "tool_input": {"file_path": ".gitignore", "content": "cat .env"}}):
             self.assertIsNone(guard.find_violation(event), event)
 
     def test_blocks_destructive_git(self):
         for cmd in ("git push --force", "git push origin main --force", "git commit -m x && git push -f",
-                    "git push --force-with-lease", "git reset --hard HEAD~1", "git clean -fdx"):
+                    "git push -uf origin main", "git push --force-with-lease",
+                    "git push --force-with-lease=refs/heads/main:abc", "git -C repo push -uf",
+                    "git -c user.name=Bot push --force", "git reset --hard HEAD~1",
+                    "git clean --force", "git clean -fdx"):
             self.assertIsNotNone(guard.find_violation(bash(cmd)), cmd)
         for cmd in ("git push origin main", "git reset --soft HEAD~1", "git clean -n", "ls -f build",
-                    "git log --format=%H"):
+                    "git log --format=%H", 'git commit -m "docs: forbid git reset --hard"',
+                    'git commit -m "fix push -f regex"', "git status",
+                    "git push origin main -- --force", "git reset HEAD -- --hard"):
+            self.assertIsNone(guard.find_violation(bash(cmd)), cmd)
+
+    def test_unbalanced_quotes_fail_closed(self):
+        for cmd in ('cat ".env.production.local', 'grep SECRET ".env.development.local',
+                    'type "config\\.env.local', 'git push -uf origin "main',
+                    'git push --force-with-lease=main "x', 'git clean --force "dir',
+                    'git reset --hard "HEAD~1'):
+            self.assertIsNotNone(guard.find_violation(bash(cmd)), cmd)
+        for cmd in ('cat ".env.example', 'echo "hello'):
             self.assertIsNone(guard.find_violation(bash(cmd)), cmd)
 
     def run_guard(self, *args, stdin=""):
