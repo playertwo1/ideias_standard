@@ -10,7 +10,9 @@
 
 ## Última atividade
 - 2026-12-17: endurecimento de `scripts/check.py` e `scripts/init.py` (parsing via `argparse`, `--strict` coerente no texto e JSON, leitura segura de arquivos UTF-8/OSError, `--force` atualizando `check.py` e `guard.py`, falha explícita em `.agents/ideias.json` inválido e erros categorizados).
-- Testes: `python -m unittest discover -s tests -v` → PASS (35); `check.py` em `examples/command --strict`, `template --template --strict` e `. --strict` → PASS.
+- 2026-12-17: `template/.agents/ideias/guard.py` atualizado com tokenização shell e parsing de subcomandos/flags do `git`, além de novos testes em `tests/test_guard.py`.
+- v1.5.0 (2026-12-08): alinhamento com Claude Code, Codex e Antigravity/Gemini; decisões em `docs/questionario/2026-12-08-v1-5-alinhamento.md`.
+- Testes: `python -m unittest discover -s tests -v` → PASS (36); `check.py` em `examples/command --strict`, `template --template --strict` e `. --strict` → PASS.
 - Hooks: lógica testada por unidade (bloqueios e hook de fim). Disparo real dentro de Claude Code, Codex e Antigravity → NOT_RUN.
 
 ## Próxima ação

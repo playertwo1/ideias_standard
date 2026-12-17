@@ -22,17 +22,206 @@ CONFIG = ROOT / ".agents" / "ideias.json"
 MAX_STOP_FAILURES = 3  # depois disso deixa encerrar, para não prender o agente num loop
 
 ENV_NAME = re.compile(r"^\.env(\.(?!example$|sample$|template$)[\w.-]+)?$")
-READERS = r"(cat|type|less|more|head|tail|bat|nl|grep|rg|sed|awk|source|strings|xxd|od|base64|cp|scp|curl|get-content|gc|select-string)"
+READER_COMMANDS = {
+    "cat", "type", "less", "more", "head", "tail", "bat", "nl", "grep", "rg",
+    "sed", "awk", "source", "strings", "xxd", "od", "base64", "cp", "scp",
+    "curl", "get-content", "gc", "select-string",
+}
+READERS = "(" + "|".join(sorted(READER_COMMANDS)) + ")"
 ENV_IN_COMMAND = re.compile(
-    READERS + r"\b[^|;&\n]*?(?<![\w.-])\.env(?:\.(?!example\b|sample\b|template\b)[\w-]+)?(?![\w.-])", re.I
+    READERS + r"\b[^|;&\n]*?(?<![\w.-])\.env(?:\.(?!example(?![\w.-])|sample(?![\w.-])|template(?![\w.-]))[\w.-]+)?(?![\w.-])",
+    re.I,
 )
 DANGEROUS = [
-    (re.compile(r"\bgit\b[^|;&\n]*\bpush\b[^|;&\n]*(\s--force(-with-lease)?\b|\s-f\b)"),
+    (re.compile(r"\bgit\b[^|;&\n]*\bpush\b[^|;&\n]*(\s--force(?:-with-lease(?:=[^\s;|&\"']*)?)?(?![\w-])|\s-[a-zA-Z]*f[a-zA-Z]*(?![\w-]))"),
      "force push reescreve o histórico remoto"),
-    (re.compile(r"\bgit\b[^|;&\n]*\breset\b[^|;&\n]*\s--hard\b"), "git reset --hard descarta trabalho local"),
-    (re.compile(r"\bgit\b[^|;&\n]*\bclean\b[^|;&\n]*\s-[a-z]*f"), "git clean -f apaga arquivos não versionados"),
+    (re.compile(r"\bgit\b[^|;&\n]*\breset\b[^|;&\n]*\s--hard(?![\w-])"),
+     "git reset --hard descarta trabalho local"),
+    (re.compile(r"\bgit\b[^|;&\n]*\bclean\b[^|;&\n]*(\s--force(?![\w-])|\s-[a-zA-Z]*f[a-zA-Z]*(?![\w-]))"),
+     "git clean -f apaga arquivos não versionados"),
 ]
+GIT_GLOBAL_OPTS_WITH_VALUE = {
+    "-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env",
+}
+ENV_ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 COMMAND_KEYS = {"command", "commandline", "cmd", "script"}
+
+
+def split_shell_commands(command: str) -> list[list[str]]:
+    """Divide um comando shell em segmentos simples e tokens, preservando barras invertidas do Windows."""
+    segments: list[list[str]] = []
+    tokens: list[str] = []
+    token: list[str] = []
+    in_token = False
+    quote: str | None = None
+    i = 0
+    n = len(command)
+
+    def flush_token():
+        nonlocal in_token
+        if in_token:
+            tokens.append("".join(token))
+            token.clear()
+            in_token = False
+
+    def flush_segment():
+        flush_token()
+        if tokens:
+            segments.append(list(tokens))
+            tokens.clear()
+
+    while i < n:
+        ch = command[i]
+        if quote == "'":
+            if ch == "'":
+                quote = None
+            else:
+                token.append(ch)
+            i += 1
+            continue
+        if quote == '"':
+            if ch == '"':
+                quote = None
+            elif ch == "\\" and i + 1 < n and command[i + 1] in ('"', "\\"):
+                i += 1
+                token.append(command[i])
+            else:
+                token.append(ch)
+            i += 1
+            continue
+
+        if ch in ("'", '"'):
+            quote = ch
+            in_token = True
+        elif ch in (" ", "\t"):
+            flush_token()
+        elif ch == "#" and not in_token:
+            while i < n and command[i] != "\n":
+                i += 1
+            continue
+        elif ch in (";", "\n", "\r", "|"):
+            flush_segment()
+            if ch == "|" and i + 1 < n and command[i + 1] in ("|", "&"):
+                i += 1
+        elif ch == "&":
+            if token and token[-1] in (">", "<"):
+                token.append(ch)
+            else:
+                flush_segment()
+                if i + 1 < n and command[i + 1] == "&":
+                    i += 1
+        elif ch == "\\" and i + 1 < n and command[i + 1] in (" ", "\t", '"', "'", ";", "|", "&", "\n"):
+            i += 1
+            token.append(command[i])
+            in_token = True
+        else:
+            token.append(ch)
+            in_token = True
+        i += 1
+
+    if quote is not None:
+        raise ValueError("unbalanced quote")
+    flush_segment()
+    return segments
+
+
+def _command_name(raw: str) -> str:
+    name = Path(raw.replace("\\", "/")).name.lower()
+    return name[:-4] if name.endswith(".exe") else name
+
+
+def _has_short_flag(arg: str, flag: str) -> bool:
+    return arg.startswith("-") and not arg.startswith("--") and len(arg) > 1 and flag in arg[1:]
+
+
+def _check_reader_segment(tokens: list[str]) -> str | None:
+    if _command_name(tokens[0]) not in READER_COMMANDS:
+        return None
+    after_double_dash = False
+    for arg in tokens[1:]:
+        if not after_double_dash:
+            if arg == "--":
+                after_double_dash = True
+                continue
+            if arg.startswith("-"):
+                if "=" in arg:
+                    candidate = arg.split("=", 1)[1]
+                    if candidate and ENV_NAME.match(Path(candidate.replace("\\", "/")).name):
+                        return "comando lê um arquivo .env: segredos não entram no contexto do agente"
+                continue
+        candidate = arg.lstrip("<")
+        if candidate and ENV_NAME.match(Path(candidate.replace("\\", "/")).name):
+            return "comando lê um arquivo .env: segredos não entram no contexto do agente"
+    return None
+
+
+def _check_git_segment(tokens: list[str]) -> str | None:
+    if _command_name(tokens[0]) != "git":
+        return None
+    idx = 1
+    subcmd = None
+    while idx < len(tokens):
+        tok = tokens[idx]
+        if tok == "--":
+            break
+        if tok in GIT_GLOBAL_OPTS_WITH_VALUE:
+            idx += 2
+            continue
+        if tok.startswith("-"):
+            idx += 1
+            continue
+        subcmd = tok.lower()
+        idx += 1
+        break
+
+    if subcmd not in ("push", "reset", "clean"):
+        return None
+
+    args = []
+    for arg in tokens[idx:]:
+        if arg == "--":
+            break
+        args.append(arg)
+
+    if subcmd == "push":
+        for arg in args:
+            if arg == "--force" or arg == "--force-with-lease" or arg.startswith("--force-with-lease=") or _has_short_flag(arg, "f"):
+                return "force push reescreve o histórico remoto; exige aprovação humana (AGENTS.md, regra 3). A pessoa roda o comando, se quiser"
+    elif subcmd == "reset":
+        if "--hard" in args:
+            return "git reset --hard descarta trabalho local; exige aprovação humana (AGENTS.md, regra 3). A pessoa roda o comando, se quiser"
+    elif subcmd == "clean":
+        for arg in args:
+            if arg == "--force" or _has_short_flag(arg, "f"):
+                return "git clean -f apaga arquivos não versionados; exige aprovação humana (AGENTS.md, regra 3). A pessoa roda o comando, se quiser"
+    return None
+
+
+def _check_command_fallback(command: str) -> str | None:
+    if ENV_IN_COMMAND.search(command):
+        return "comando lê um arquivo .env: segredos não entram no contexto do agente"
+    for pattern, why in DANGEROUS:
+        if pattern.search(command):
+            return f"{why}; exige aprovação humana (AGENTS.md, regra 3). A pessoa roda o comando, se quiser"
+    return None
+
+
+def check_command(command: str) -> str | None:
+    try:
+        segments = split_shell_commands(command)
+    except ValueError:
+        return _check_command_fallback(command)
+    for tokens in segments:
+        start = 0
+        while start < len(tokens) and ENV_ASSIGNMENT.match(tokens[start]):
+            start += 1
+        if start >= len(tokens):
+            continue
+        segment = tokens[start:]
+        reason = _check_reader_segment(segment) or _check_git_segment(segment)
+        if reason:
+            return reason
+    return None
 
 
 def collect(node, commands, paths, key=""):
@@ -64,11 +253,9 @@ def find_violation(event: dict) -> str | None:
         if ENV_NAME.match(Path(p.replace("\\", "/")).name):
             return f"leitura de {Path(p).name} bloqueada: segredos não entram no contexto do agente"
     for c in commands:
-        if ENV_IN_COMMAND.search(c):
-            return "comando lê um arquivo .env: segredos não entram no contexto do agente"
-        for pattern, why in DANGEROUS:
-            if pattern.search(c):
-                return f"{why}; exige aprovação humana (AGENTS.md, regra 3). A pessoa roda o comando, se quiser"
+        reason = check_command(c)
+        if reason:
+            return reason
     return None
 
 
