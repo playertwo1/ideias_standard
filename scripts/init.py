@@ -2,7 +2,7 @@
 """Inicializa (ou atualiza) um projeto com o template do Ideias Standard.
 
 Uso:
-  python scripts/init.py <destino> [--name "Nome do Projeto"] [--minimal] [--no-design] [--force]
+  python scripts/init.py <destino> [--name "Nome do Projeto"] [--minimal] [--with-design] [--force]
 
 Execução remota direta (sem clonar; baixa a versão fixa do kit, não a main):
   curl -sSL https://raw.githubusercontent.com/playertwo1/ideias_standard/v1.5.0/scripts/init.py | python3 - meu-projeto
@@ -12,10 +12,12 @@ import argparse
 import io
 import json
 import os
+import re
 import sys
 import zipfile
+from datetime import date
 from pathlib import Path
-from urllib.error import URLError
+from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 KIT_VERSION = "1.5.0"  # igual ao arquivo VERSION (conferido nos testes)
@@ -28,6 +30,8 @@ CONFIG = ".agents/ideias.json"
 MINIMAL = {"README.md", "AGENTS.md", "CLAUDE.md", "PROJECT.md", "ROADMAP.md", "STATE.md",
            ".gitignore", ".editorconfig", ".gemini/settings.json", CHECKER_DEST, CONFIG, GUARD_DEST}
 HOOK_CONFIGS = {".claude/settings.json", ".codex/hooks.json", ".agents/hooks.json"}
+PLACEHOLDER = re.compile(r"\{\{[^{}\n]*\}\}")
+CHECKED_DOCS = ("PROJECT.md", "PRODUCT.md", "AGENTS.md", "STATE.md", "ROADMAP.md", "README.md", "DESIGN.md")
 
 
 def find_local_repo() -> Path | None:
@@ -36,8 +40,8 @@ def find_local_repo() -> Path | None:
             p = Path(__file__).resolve().parent.parent
             if (p / "template").is_dir() and (p / "scripts" / "check.py").is_file():
                 return p
-    except Exception:
-        pass
+    except (OSError, RuntimeError, ValueError):
+        return None
     return None
 
 
@@ -72,12 +76,55 @@ def remote_files():
                 yield CHECKER_DEST, zf.read(member)
 
 
-def adapt(rel: str, data: bytes, project_name: bytes) -> bytes:
+def adapt(rel: str, data: bytes, project_name: bytes, minimal: bool = False) -> bytes:
     if rel.endswith(".md"):
-        data = data.replace("{{nome do projeto}}".encode("utf-8"), project_name)
+        today = date.today().isoformat().encode("utf-8")
+        data = data.replace(b"{{nome do projeto}}", project_name)
+        data = data.replace(b"{{AAAA-MM-DD}}", today)
+        if minimal:
+            if rel == "AGENTS.md":
+                data = data.replace(
+                    "Comece por `STATE.md`. Procedimentos estão em skills, carregadas sob demanda: "
+                    "`planejar-feature`, `cuidar-da-execucao`, `auditar`, `fechar-entrega`.".encode(),
+                    b"Comece por `STATE.md`.",
+                )
+                data = data.replace(
+                    "; o hook de fim o roda quando há mudança.".encode(),
+                    b".",
+                )
+            elif rel == "ROADMAP.md":
+                data = data.replace(
+                    " · **Como fechar:** skill `fechar-entrega`".encode(),
+                    b"",
+                )
+                data = data.replace(
+                    "{{decisão em docs/DECISIONS.md}}".encode(),
+                    "{{motivo/decisão}}".encode(),
+                )
     if rel in HOOK_CONFIGS and os.name == "nt":
         data = data.replace(b'"python3 ', b'"python ')  # no Windows o interpretador é `python`
     return data
+
+
+def pending_placeholder_files(dest: Path) -> list[str]:
+    pending: list[str] = []
+    for rel in CHECKED_DOCS:
+        path = dest / rel
+        if not path.is_file():
+            continue
+        try:
+            text = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+        if PLACEHOLDER.search(text):
+            pending.append(rel)
+    return pending
+
+
+def format_file_list(files: list[str]) -> str:
+    if len(files) <= 1:
+        return files[0] if files else ""
+    return ", ".join(files[:-1]) + f" e {files[-1]}"
 
 
 def stamp_version(path: Path) -> None:
@@ -96,7 +143,7 @@ def stamp_version(path: Path) -> None:
             f"Corrija a sintaxe em {path} e execute novamente com --force."
         ) from err
     if not isinstance(data, dict):
-        raise ValueError(
+        raise ValueError(  # noqa: TRY004
             f"{CONFIG} deve conter um objeto JSON ({{...}}). Corrija {path} e execute novamente com --force."
         )
     if data.get("kit_version") != KIT_VERSION:
@@ -105,17 +152,18 @@ def stamp_version(path: Path) -> None:
 
 
 def init_project(dest: Path, name: str | None = None, no_design: bool = False, force: bool = False,
-                 minimal: bool = False, updated: list[str] | None = None) -> list[str]:
+                 minimal: bool = False, updated: list[str] | None = None, with_design: bool = False) -> list[str]:
     """Cria os arquivos do template em dest. Nunca sobrescreve arquivos do projeto: devolve os que foram mantidos."""
     if dest.exists() and any(dest.iterdir()) and not force:
         raise ValueError(f"pasta de destino não está vazia: {dest}. Use --force para adicionar só os arquivos que faltam.")
 
     dest.mkdir(parents=True, exist_ok=True)
     project_name = (name or dest.resolve().name).encode("utf-8")
+    include_design = with_design and not no_design
     repo = find_local_repo()
     kept = []
     for rel, data in local_files(repo) if repo else remote_files():
-        if (no_design and rel == "DESIGN.md") or (minimal and rel not in MINIMAL):
+        if (rel == "DESIGN.md" and not include_design) or (minimal and rel not in MINIMAL):
             continue
         target = dest / rel
         if target.exists():
@@ -129,7 +177,7 @@ def init_project(dest: Path, name: str | None = None, no_design: bool = False, f
             kept.append(rel)
             continue
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(adapt(rel, data, project_name))
+        target.write_bytes(adapt(rel, data, project_name, minimal=minimal))
     return kept
 
 
@@ -146,8 +194,13 @@ def main(argv: list[str]) -> int:
     )
     parser.add_argument("dest", type=Path, help="Caminho da pasta do projeto")
     parser.add_argument("--name", type=str, default=None, help="Nome do projeto (padrão: nome da pasta)")
-    parser.add_argument("--minimal", action="store_true", help="Só documentos obrigatórios, pontes e checker (sem skills nem hooks)")
-    parser.add_argument("--no-design", action="store_true", help="Não incluir DESIGN.md (projetos sem interface)")
+    parser.add_argument(
+        "--minimal",
+        action="store_true",
+        help="Só documentos obrigatórios, pontes, checker, .agents/ideias/guard.py e .agents/ideias.json (sem skills nem hooks)",
+    )
+    parser.add_argument("--with-design", action="store_true", help="Incluir DESIGN.md (projetos com interface)")
+    parser.add_argument("--no-design", action="store_true", help="Compatibilidade: não incluir DESIGN.md (já é o padrão)")
     parser.add_argument(
         "--force",
         action="store_true",
@@ -168,9 +221,15 @@ def main(argv: list[str]) -> int:
             force=args.force,
             minimal=args.minimal,
             updated=updated,
+            with_design=args.with_design,
         )
     except (URLError, TimeoutError) as err:
-        detail = f"HTTP {err.code} ({err.reason})" if hasattr(err, "code") else str(getattr(err, "reason", err))
+        if isinstance(err, HTTPError):
+            detail = f"HTTP {err.code} ({err.reason})"
+        elif isinstance(err, URLError):
+            detail = str(err.reason)
+        else:
+            detail = str(err)
         print(
             f"erro de rede ao baixar o kit ({REPO_ZIP_URL}): {detail}.\n"
             "Próximo passo: verifique sua conexão com a internet/proxy e tente novamente, "
@@ -183,13 +242,6 @@ def main(argv: list[str]) -> int:
             f"erro: o arquivo ZIP do kit baixado está corrompido ou inválido ({err}).\n"
             "Próximo passo: tente executar novamente; se persistir, clone o repositório "
             "e execute `python scripts/init.py` localmente.",
-            file=sys.stderr,
-        )
-        return 1
-    except json.JSONDecodeError as err:
-        print(
-            f"erro: JSON inválido em {CONFIG} ({err.msg}, linha {err.lineno}, coluna {err.colno}).\n"
-            f"Próximo passo: corrija a sintaxe de {CONFIG} e execute novamente com --force.",
             file=sys.stderr,
         )
         return 1
@@ -211,8 +263,17 @@ def main(argv: list[str]) -> int:
         print(f"atualizado (kit): {rel}")
     for rel in kept:
         print(f"mantido (já existia): {rel}")
-    print("Próximo passo: preencha PROJECT.md, AGENTS.md e STATE.md, defina \"verify\" em .agents/ideias.json"
-          " e confira com: python .agents/ideias/check.py .")
+    pending = pending_placeholder_files(args.dest)
+    if pending:
+        print(
+            f"Próximo passo: preencha {format_file_list(pending)}, defina \"verify\" em .agents/ideias.json"
+            " e confira com: python .agents/ideias/check.py ."
+        )
+    else:
+        print(
+            "Próximo passo: defina \"verify\" em .agents/ideias.json"
+            " e confira com: python .agents/ideias/check.py ."
+        )
     if not args.minimal:
         print("Codex: marque o projeto como confiável para valerem .codex/hooks.json e .codex/rules/.")
     return 0

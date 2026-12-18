@@ -10,6 +10,7 @@ Bloqueia: leitura de .env* (exceto .env.example/.sample/.template), git push --f
 git reset --hard e git clean -f. Só biblioteca padrão.
 """
 import hashlib
+import io
 import json
 import re
 import subprocess
@@ -30,7 +31,7 @@ READER_COMMANDS = {
 READERS = "(" + "|".join(sorted(READER_COMMANDS)) + ")"
 ENV_IN_COMMAND = re.compile(
     READERS + r"\b[^|;&\n]*?(?<![\w.-])\.env(?:\.(?!example(?![\w.-])|sample(?![\w.-])|template(?![\w.-]))[\w.-]+)?(?![\w.-])",
-    re.I,
+    re.IGNORECASE,
 )
 DANGEROUS = [
     (re.compile(r"\bgit\b[^|;&\n]*\bpush\b[^|;&\n]*(\s--force(?:-with-lease(?:=[^\s;|&\"']*)?)?(?![\w-])|\s-[a-zA-Z]*f[a-zA-Z]*(?![\w-]))"),
@@ -289,7 +290,7 @@ def split_shell_commands(command: str, _depth: int = 0) -> list[list[str]]:
 
 def _command_name(raw: str) -> str:
     name = Path(raw.replace("\\", "/")).name.lower()
-    return name[:-4] if name.endswith(".exe") else name
+    return name.removesuffix(".exe")
 
 
 def _has_short_flag(arg: str, flag: str) -> bool:
@@ -415,7 +416,7 @@ def _extract_nested_shell_command(tokens: list[str]) -> str | None:
                 continue
             if tok == "-c" or tok == "--command" or _has_short_flag(tok, "c"):
                 return tokens[idx + 1] if idx + 1 < n else None
-            if tok.startswith("-") or tok.startswith("+"):
+            if tok.startswith(("-", "+")):
                 idx += 1
                 continue
             break
@@ -500,7 +501,8 @@ def tool_args(event: dict):
 
 
 def find_violation(event: dict) -> str | None:
-    commands, paths = [], []
+    commands: list[str] = []
+    paths: list[str] = []
     collect(tool_args(event), commands, paths)
     for p in paths:
         if ENV_NAME.match(Path(p.replace("\\", "/")).name):
@@ -522,19 +524,40 @@ def block(agent: str, reason: str) -> int:
 
 def load_verify() -> str:
     try:
-        return str(json.loads(CONFIG.read_text(encoding="utf-8")).get("verify", "")).strip()
-    except (OSError, ValueError):
+        raw = CONFIG.read_text(encoding="utf-8")
+    except FileNotFoundError:
         return ""
+    except UnicodeDecodeError as err:
+        raise ValueError(
+            ".agents/ideias.json: arquivo não está em UTF-8; converta para UTF-8 e tente novamente"
+        ) from err
+    except OSError as err:
+        detail = err.strerror or str(err)
+        raise ValueError(
+            f".agents/ideias.json: erro ao ler arquivo ({detail}); verifique permissões e se o arquivo está acessível"
+        ) from err
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError as err:
+        raise ValueError(
+            f".agents/ideias.json: JSON inválido ({err.msg}, linha {err.lineno}, coluna {err.colno})"
+        ) from err
+    if not isinstance(data, dict):
+        raise ValueError(".agents/ideias.json: JSON deve ser um objeto ({...})")  # noqa: TRY004
+    verify = data.get("verify", "")
+    if not isinstance(verify, str):
+        raise ValueError('.agents/ideias.json: campo "verify" deve ser uma string')  # noqa: TRY004
+    return verify.strip()
 
 
 def run_verify(verify: str) -> subprocess.CompletedProcess:
     return subprocess.run(verify, shell=True, cwd=ROOT, capture_output=True, text=True,
-                          encoding="utf-8", errors="replace", timeout=900)
+                          encoding="utf-8", errors="replace", timeout=900, check=False)
 
 
 def has_changes() -> bool:
     try:
-        out = subprocess.run(["git", "status", "--porcelain"], cwd=ROOT, capture_output=True, text=True, timeout=30)
+        out = subprocess.run(["git", "status", "--porcelain"], cwd=ROOT, capture_output=True, text=True, timeout=30, check=False)
     except (OSError, subprocess.TimeoutExpired):
         return False
     return out.returncode == 0 and bool(out.stdout.strip())
@@ -546,8 +569,15 @@ def failure_counter() -> Path:
 
 
 def stop(agent: str, event: dict) -> int:
-    verify = load_verify()
-    if not verify or not has_changes():
+    if not has_changes():
+        return 0
+    config_error = None
+    verify = ""
+    try:
+        verify = load_verify()
+    except ValueError as err:
+        config_error = str(err)
+    if not config_error and not verify:
         return 0
     counter = failure_counter()
     failures = int(counter.read_text()) if counter.is_file() and counter.read_text().strip().isdigit() else 0
@@ -555,6 +585,9 @@ def stop(agent: str, event: dict) -> int:
         counter.unlink(missing_ok=True)
         print("ideias guard: verificação continua falhando; registre o bloqueio em STATE.md como FAIL.", file=sys.stderr)
         return 0
+    if config_error:
+        counter.write_text(str(failures + 1))
+        return block(agent, f"{config_error}. Corrija antes de encerrar ou registre FAIL no STATE.md.")
     try:
         result = run_verify(verify)
     except subprocess.TimeoutExpired:
@@ -569,17 +602,26 @@ def stop(agent: str, event: dict) -> int:
 
 
 def main(argv: list[str]) -> int:
-    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+    if isinstance(sys.stdout, io.TextIOWrapper):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    if isinstance(sys.stderr, io.TextIOWrapper):
+        sys.stderr.reconfigure(encoding="utf-8", errors="replace")
     mode = argv[0] if argv else ""
+    if mode in ("-h", "--help") or (mode in ("pre", "stop", "verify") and any(arg in ("-h", "--help") for arg in argv[1:])):
+        print(__doc__.strip())
+        return 0
     agent = argv[1] if len(argv) > 1 else "claude"
     if mode == "verify":
-        verify = load_verify()
+        try:
+            verify = load_verify()
+        except ValueError as err:
+            print(f"erro: {err}", file=sys.stderr)
+            return 1
         if not verify:
             print("NOT_RUN: defina \"verify\" em .agents/ideias.json")
             return 1
         print(f"$ {verify}", flush=True)
-        return subprocess.run(verify, shell=True, cwd=ROOT).returncode
+        return subprocess.run(verify, shell=True, cwd=ROOT, check=False).returncode
     if mode not in ("pre", "stop"):
         print(__doc__.strip(), file=sys.stderr)
         return 1  # erro de uso não bloqueia (2 bloquearia a ferramenta)

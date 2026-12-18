@@ -7,6 +7,7 @@ import sys
 import tempfile
 import unittest
 import zipfile
+from datetime import date
 from pathlib import Path
 from unittest import mock
 from urllib.error import URLError
@@ -145,6 +146,83 @@ class InitTest(unittest.TestCase):
         self.assertEqual(init.main([str(dest)]), 1)  # pasta não vazia sem force
         self.assertEqual(init.main([str(dest), "--force"]), 0)
         self.assertEqual(init.main([]), 2)  # falta argumento obrigatório
+
+    def test_default_init_omits_design_and_fills_state_date(self):
+        dest = self.tmp / "padrao"
+        init.init_project(dest, name="Projeto Padrão")
+        self.assertFalse((dest / "DESIGN.md").exists())
+        state = (dest / "STATE.md").read_text(encoding="utf-8")
+        self.assertNotIn("{{AAAA-MM-DD}}", state)
+        self.assertIn(f"**Atualizado:** {date.today().isoformat()}", state)
+
+    def test_with_design_creates_design_md_and_no_design_is_compatible_noop(self):
+        dest_with = self.tmp / "com_design"
+        out_with = io.StringIO()
+        with contextlib.redirect_stdout(out_with):
+            code_with = init.main([str(dest_with), "--with-design"])
+        self.assertEqual(code_with, 0)
+        self.assertTrue((dest_with / "DESIGN.md").is_file())
+        self.assertIn("DESIGN.md", out_with.getvalue())
+
+        dest_no = self.tmp / "sem_design"
+        out_no = io.StringIO()
+        with contextlib.redirect_stdout(out_no):
+            code_no = init.main([str(dest_no), "--no-design"])
+        self.assertEqual(code_no, 0)
+        self.assertFalse((dest_no / "DESIGN.md").exists())
+        self.assertNotIn("DESIGN.md", out_no.getvalue())
+
+    def test_minimal_init_adapts_agents_and_roadmap_without_dangling_refs(self):
+        dest = self.tmp / "minimal_clean"
+        init.init_project(dest, name="Minimal Clean", minimal=True)
+        agents = (dest / "AGENTS.md").read_text(encoding="utf-8")
+        roadmap = (dest / "ROADMAP.md").read_text(encoding="utf-8")
+        forbidden = (
+            "planejar-feature",
+            "cuidar-da-execucao",
+            "auditar",
+            "fechar-entrega",
+            "hook",
+            "docs/DECISIONS.md",
+        )
+        for token in forbidden:
+            self.assertNotIn(token, agents.lower() if token == "hook" else agents)
+            self.assertNotIn(token, roadmap.lower() if token == "hook" else roadmap)
+        self.assertIn("python .agents/ideias/guard.py verify", agents)
+        self.assertIn("[PROJECT.md](PROJECT.md)", roadmap)
+        self.assertIn("[STATE.md](STATE.md)", roadmap)
+        self.assertEqual(check.check(dest, template=True), [])
+
+    def test_next_step_message_lists_all_files_with_unfilled_placeholders(self):
+        dest_default = self.tmp / "next_default"
+        out_default = io.StringIO()
+        with contextlib.redirect_stdout(out_default):
+            code = init.main([str(dest_default)])
+        self.assertEqual(code, 0)
+        next_line = next(line for line in out_default.getvalue().splitlines() if line.startswith("Próximo passo:"))
+        for doc in ("PROJECT.md", "AGENTS.md", "STATE.md", "ROADMAP.md", "README.md"):
+            self.assertIn(doc, next_line)
+        self.assertNotIn("DESIGN.md", next_line)
+
+        dest_design = self.tmp / "next_design"
+        out_design = io.StringIO()
+        with contextlib.redirect_stdout(out_design):
+            code = init.main([str(dest_design), "--with-design"])
+        self.assertEqual(code, 0)
+        next_line_design = next(line for line in out_design.getvalue().splitlines() if line.startswith("Próximo passo:"))
+        for doc in ("PROJECT.md", "AGENTS.md", "STATE.md", "ROADMAP.md", "README.md", "DESIGN.md"):
+            self.assertIn(doc, next_line_design)
+
+    def test_help_mentions_guard_and_ideias_json_for_minimal_and_design_flags(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = init.main(["--help"])
+        self.assertEqual(code, 0)
+        help_text = out.getvalue()
+        self.assertIn(".agents/ideias/guard.py", help_text)
+        self.assertIn(".agents/ideias.json", help_text)
+        self.assertIn("--with-design", help_text)
+        self.assertIn("--no-design", help_text)
 
 
 if __name__ == "__main__":
