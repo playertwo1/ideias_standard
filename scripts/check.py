@@ -25,6 +25,7 @@ AGENTS_MAX_LINES = 120  # contexto permanente demais reduz acerto e encarece (do
 SKIP_DIRS = {".git", "node_modules", ".venv", "venv", "dist", "build", "__pycache__", "arquivo"}
 SKILL_NAME = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 SKILL_MIRRORS = (".agents/skills", ".claude/skills")  # Codex/Antigravity e Claude Code
+HOOK_CONFIGS = (".claude/settings.json", ".codex/hooks.json", ".agents/hooks.json")
 
 
 def read_utf8(
@@ -163,9 +164,11 @@ def check(root: Path, template: bool = False) -> list[tuple[str, str]]:
             text = read_utf8(root / name, root, found, seen_errors)
             if text is None:
                 continue
-            n = sum(1 for line in text.splitlines() if PLACEHOLDER.search(line))
-            if n:
-                found.append(("FAIL", f"{name}: {n} linha(s) com {{{{placeholder}}}} não preenchido"))
+            hits = [idx for idx, line in enumerate(text.splitlines(), start=1) if PLACEHOLDER.search(line)]
+            if hits:
+                label = "linha" if len(hits) == 1 else "linhas"
+                line_list = ", ".join(str(idx) for idx in hits)
+                found.append(("FAIL", f"{name}: {len(hits)} linha(s) com {{{{placeholder}}}} não preenchido ({label}: {line_list})"))
     state = root / "STATE.md"
     if state.is_file():
         text = read_utf8(state, root, found, seen_errors)
@@ -211,7 +214,10 @@ def check(root: Path, template: bool = False) -> list[tuple[str, str]]:
                 if not isinstance(data, dict):
                     found.append(("FAIL", ".agents/ideias.json: JSON deve ser um objeto ({...})"))
                 elif not template and not str(data.get("verify", "")).strip():
-                    found.append(("WARN", ".agents/ideias.json: 'verify' vazio; o hook de fim não roda a verificação"))
+                    if any((root / rel).is_file() for rel in HOOK_CONFIGS):
+                        found.append(("WARN", ".agents/ideias.json: 'verify' vazio; o hook de fim não roda a verificação"))
+                    else:
+                        found.append(("WARN", ".agents/ideias.json: 'verify' vazio; `python .agents/ideias/guard.py verify` não tem comando configurado"))
     found += check_skills(root, seen_errors)
     found += [("FAIL", f"link quebrado: {b}") for b in broken_links(root, found, seen_errors)]
     return found
