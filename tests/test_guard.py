@@ -62,7 +62,7 @@ class PreToolTest(unittest.TestCase):
 
     def run_guard(self, *args, stdin=""):
         return subprocess.run([sys.executable, str(GUARD), *args], input=stdin, capture_output=True,
-                              text=True, encoding="utf-8")
+                              text=True, encoding="utf-8", check=False)
 
     def test_exit_contract_per_agent(self):
         event = json.dumps(bash("cat .env"))
@@ -101,7 +101,7 @@ class StopTest(unittest.TestCase):
 
     def stop(self, event=None):
         return subprocess.run([sys.executable, str(self.guard), "stop", "claude"], input=json.dumps(event or {}),
-                              capture_output=True, text=True, encoding="utf-8", cwd=self.tmp)
+                              capture_output=True, text=True, encoding="utf-8", cwd=self.tmp, check=False)
 
     def test_no_verify_configured_allows_stop(self):
         self.set_verify("")
@@ -120,7 +120,7 @@ class StopTest(unittest.TestCase):
 
     def test_verify_mode(self):
         self.set_verify(f'"{sys.executable}" -c "import sys; sys.exit(4)"')
-        out = subprocess.run([sys.executable, str(self.guard), "verify"], capture_output=True, text=True)
+        out = subprocess.run([sys.executable, str(self.guard), "verify"], capture_output=True, text=True, check=False)
         self.assertEqual(out.returncode, 4)
 
 

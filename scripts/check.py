@@ -16,7 +16,7 @@ from pathlib import Path
 CORE = [("README.md",), ("AGENTS.md",), ("PROJECT.md", "PRODUCT.md"), ("ROADMAP.md",), ("STATE.md",)]
 OPTIONAL = ["DESIGN.md"]  # conferido só se existir (projeto sem interface não tem)
 PLACEHOLDER = re.compile(r"\{\{[^{}\n]*\}\}")
-NEXT_ACTION = re.compile(r"^#+\s*(pr[oó]xima a[cç][aã]o|next action)", re.I | re.M)
+NEXT_ACTION = re.compile(r"^#+\s*(pr[oó]xima a[cç][aã]o|next action)", re.IGNORECASE | re.MULTILINE)
 UPDATED = re.compile(r"\*\*Atualizado:\*\*\s*(\d{4}-\d{2}-\d{2})")
 LINK = re.compile(r"(?<!!)\[[^\]\n]*\]\(([^)\s]+)\)")
 AGENTS_MAX_LINES = 120  # contexto permanente demais reduz acerto e encarece (docs/PESQUISA.md)
@@ -63,9 +63,9 @@ def broken_links(
         raw = read_utf8(md, root, found, seen_errors)
         if raw is None:
             continue
-        text = re.sub(r"```.*?```", "", raw, flags=re.S)
+        text = re.sub(r"```.*?```", "", raw, flags=re.DOTALL)
         for target in LINK.findall(text):
-            if re.match(r"^[a-z][a-z0-9+.-]*:", target, re.I) or target.startswith("#") or "{{" in target:
+            if re.match(r"^[a-z][a-z0-9+.-]*:", target, re.IGNORECASE) or target.startswith("#") or "{{" in target:
                 continue
             path = target.split("#", 1)[0]
             if path and not (md.parent / path).exists():
@@ -107,7 +107,8 @@ def check_skills(root: Path, seen_errors: set[str] | None = None) -> list[tuple[
         found.append(("WARN", ".claude/skills/: ausente; o Claude Code só enxerga skills lá (copie .agents/skills/)"))
     if len(trees) == 2:
         a, c = trees[".agents/skills"], trees[".claude/skills"]
-        files = lambda t: {p.relative_to(t).as_posix() for p in t.rglob("*") if p.is_file() and "__pycache__" not in p.parts}
+        def files(t: Path) -> set[str]:
+            return {p.relative_to(t).as_posix() for p in t.rglob("*") if p.is_file() and "__pycache__" not in p.parts}
         for rel in sorted(files(a) | files(c)):
             pa, pc = a / rel, c / rel
             if not (pa.is_file() and pc.is_file()):
@@ -126,7 +127,7 @@ def check_skills(root: Path, seen_errors: set[str] | None = None) -> list[tuple[
 
 def git(root: Path, *args: str) -> str | None:
     try:
-        out = subprocess.run(["git", *args], cwd=root, capture_output=True, text=True, timeout=10)
+        out = subprocess.run(["git", *args], cwd=root, capture_output=True, text=True, timeout=10, check=False)
     except (OSError, subprocess.TimeoutExpired):
         return None
     return out.stdout.strip() if out.returncode == 0 and out.stdout.strip() else None
@@ -165,7 +166,7 @@ def check(root: Path, template: bool = False) -> list[tuple[str, str]]:
         if text is not None:
             m = NEXT_ACTION.search(text)
             rest = text[m.end():].split("\n#", 1)[0] if m else ""
-            if not m or not any(l.strip().lstrip("-* ").strip() for l in rest.splitlines()[1:]):
+            if not m or not any(line.strip().lstrip("-* ").strip() for line in rest.splitlines()[1:]):
                 found.append(("FAIL", "STATE.md: falta a seção 'Próxima ação' preenchida"))
             updated = UPDATED.search(text)
             committed = None if template else last_commit_date(root)
@@ -180,7 +181,7 @@ def check(root: Path, template: bool = False) -> list[tuple[str, str]]:
     if claude.is_file():
         text = read_utf8(claude, root, found, seen_errors)
         if text is not None:
-            lines = [l.strip() for l in text.splitlines() if l.strip() and not l.startswith("<!--")]
+            lines = [line.strip() for line in text.splitlines() if line.strip() and not line.startswith("<!--")]
             if "@AGENTS.md" not in lines:
                 found.append(("WARN", "CLAUDE.md: deveria só importar @AGENTS.md, sem duplicar regras"))
             elif len(lines) > 1:
@@ -238,7 +239,7 @@ def main(argv: list[str]) -> int:
     code = 1 if fails or (warns and args.strict) else 0
     if args.json_output:
         print(json.dumps({"result": "FAIL" if code else "PASS", "root": str(root), "fails": fails, "warns": warns,
-                          "findings": [{"level": l, "message": m} for l, m in found]}, ensure_ascii=False, indent=2))
+                          "findings": [{"level": level, "message": msg} for level, msg in found]}, ensure_ascii=False, indent=2))
         return code
     for level, msg in found:
         print(f"{level} {msg}")
