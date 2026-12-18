@@ -45,16 +45,133 @@ GIT_GLOBAL_OPTS_WITH_VALUE = {
     "-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env",
 }
 ENV_ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+REDIR_PREFIX = re.compile(r"^\d*<")
+WINDOWS_DRIVE = re.compile(r"^[A-Za-z]:[/\\]")
+REMOTE_HOST_PREFIX = re.compile(r"^(?:\[[^\]]+\]|[^/\\:]+):")
+MAX_PARSE_DEPTH = 8
+SHELL_KEYWORDS = {"if", "then", "elif", "else", "do", "while", "until", "!", "{"}
+WRAPPER_OPTS_WITH_VALUE = {
+    "sudo": {
+        "-u", "--user", "-g", "--group", "-h", "--host", "-p", "--prompt",
+        "-r", "--role", "-t", "--type", "-C", "--close-from", "-D", "--chdir",
+        "-R", "--chroot", "-T", "--command-timeout", "-U", "--other-user",
+    },
+    "env": {"-u", "--unset", "-C", "--chdir", "-P", "--block-signal", "--default-signal", "--ignore-signal"},
+    "command": set(),
+    "time": {"-f", "--format", "-o", "--output"},
+    "builtin": set(),
+    "exec": {"-a"},
+    "nohup": set(),
+    "nice": {"-n", "--adjustment"},
+    "timeout": {"-k", "--kill-after", "-s", "--signal"},
+}
+POSIX_NESTED_SHELLS = {"sh", "bash", "zsh", "dash", "ash", "ksh"}
+POWERSHELL_NESTED_SHELLS = {"powershell", "pwsh"}
+NESTED_SHELLS = POSIX_NESTED_SHELLS | POWERSHELL_NESTED_SHELLS | {"cmd"}
 COMMAND_KEYS = {"command", "commandline", "cmd", "script"}
 
 
-def split_shell_commands(command: str) -> list[list[str]]:
-    """Divide um comando shell em segmentos simples e tokens, preservando barras invertidas do Windows."""
+def _scan_backtick_substitution(command: str, start: int, in_double_quote: bool) -> tuple[str, int]:
+    """Extrai o conteúdo de uma substituição por crase `...`, retornando (conteúdo, próximo índice)."""
+    i = start + 1
+    n = len(command)
+    chars: list[str] = []
+    while i < n:
+        ch = command[i]
+        if ch == "\\" and i + 1 < n:
+            nxt = command[i + 1]
+            if nxt in ("\\", "`", "$") or (in_double_quote and nxt == '"'):
+                chars.append(nxt)
+                i += 2
+                continue
+        if ch == "`":
+            return "".join(chars), i + 1
+        chars.append(ch)
+        i += 1
+    raise ValueError("unbalanced backtick substitution")
+
+
+def _scan_dollar_substitution(command: str, start: int, _depth: int = 0) -> tuple[str, int]:
+    """Extrai o conteúdo de uma substituição $(...), respeitando aspas e aninhamento."""
+    if _depth > MAX_PARSE_DEPTH:
+        raise ValueError("max recursion depth exceeded")
+    i = start + 2
+    n = len(command)
+    depth = 1
+    sub_quote: str | None = None
+    at_word_start = True
+
+    while i < n:
+        ch = command[i]
+        if sub_quote == "'":
+            if ch == "'":
+                sub_quote = None
+            i += 1
+            continue
+        if sub_quote == '"':
+            if ch == '"':
+                sub_quote = None
+                i += 1
+            elif ch == "\\" and i + 1 < n and command[i + 1] in ('"', "\\", "$", "`"):
+                i += 2
+            elif ch == "$" and i + 1 < n and command[i + 1] == "(":
+                _, i = _scan_dollar_substitution(command, i, _depth + 1)
+            elif ch == "`":
+                _, i = _scan_backtick_substitution(command, i, True)
+            else:
+                i += 1
+            continue
+
+        if ch in ("'", '"'):
+            sub_quote = ch
+            at_word_start = False
+            i += 1
+        elif ch == "\\" and i + 1 < n:
+            at_word_start = False
+            i += 2
+        elif ch == "#" and at_word_start:
+            while i < n and command[i] != "\n":
+                i += 1
+            at_word_start = True
+        elif ch == "`":
+            _, i = _scan_backtick_substitution(command, i, False)
+            at_word_start = False
+        elif ch == "$" and i + 1 < n and command[i + 1] == "(":
+            _, i = _scan_dollar_substitution(command, i, _depth + 1)
+            at_word_start = False
+        elif ch == "(":
+            depth += 1
+            at_word_start = True
+            i += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                return command[start + 2:i], i + 1
+            at_word_start = True
+            i += 1
+        elif ch in (" ", "\t", "\n", "\r", ";", "|", "&"):
+            at_word_start = True
+            i += 1
+        else:
+            at_word_start = False
+            i += 1
+
+    raise ValueError("unbalanced command substitution")
+
+
+def split_shell_commands(command: str, _depth: int = 0) -> list[list[str]]:
+    """Divide um comando shell em segmentos simples e tokens, extraindo subshells e substituições."""
+    if _depth > MAX_PARSE_DEPTH:
+        raise ValueError("max recursion depth exceeded")
+
     segments: list[list[str]] = []
+    nested_segments: list[list[str]] = []
     tokens: list[str] = []
     token: list[str] = []
     in_token = False
     quote: str | None = None
+    paren_depth = 0
+    brace_depth = 0
     i = 0
     n = len(command)
 
@@ -83,27 +200,65 @@ def split_shell_commands(command: str) -> list[list[str]]:
         if quote == '"':
             if ch == '"':
                 quote = None
-            elif ch == "\\" and i + 1 < n and command[i + 1] in ('"', "\\"):
+                i += 1
+            elif ch == "\\" and i + 1 < n and command[i + 1] in ('"', "\\", "$", "`"):
                 i += 1
                 token.append(command[i])
+                i += 1
+            elif ch == "$" and i + 1 < n and command[i + 1] == "(":
+                inner, i = _scan_dollar_substitution(command, i, _depth + 1)
+                nested_segments.extend(split_shell_commands(inner, _depth + 1))
+            elif ch == "`":
+                inner, i = _scan_backtick_substitution(command, i, True)
+                nested_segments.extend(split_shell_commands(inner, _depth + 1))
             else:
                 token.append(ch)
-            i += 1
+                i += 1
             continue
 
         if ch in ("'", '"'):
             quote = ch
             in_token = True
+            i += 1
         elif ch in (" ", "\t"):
             flush_token()
+            i += 1
         elif ch == "#" and not in_token:
             while i < n and command[i] != "\n":
                 i += 1
-            continue
+        elif ch == "$" and i + 1 < n and command[i + 1] == "(":
+            inner, i = _scan_dollar_substitution(command, i, _depth + 1)
+            nested_segments.extend(split_shell_commands(inner, _depth + 1))
+            in_token = True
+        elif ch == "`":
+            inner, i = _scan_backtick_substitution(command, i, False)
+            nested_segments.extend(split_shell_commands(inner, _depth + 1))
+            in_token = True
+        elif ch == "(":
+            flush_segment()
+            paren_depth += 1
+            i += 1
+        elif ch == ")":
+            if paren_depth == 0:
+                raise ValueError("unbalanced parenthesis")
+            flush_segment()
+            paren_depth -= 1
+            i += 1
+        elif ch == "{" and not in_token and (i + 1 == n or command[i + 1] in (" ", "\t", "\n", "\r", ";")):
+            flush_segment()
+            brace_depth += 1
+            i += 1
+        elif ch == "}" and not in_token and (i + 1 == n or command[i + 1] in (" ", "\t", "\n", "\r", ";", "|", "&", ")")):
+            if brace_depth == 0:
+                raise ValueError("unbalanced brace")
+            flush_segment()
+            brace_depth -= 1
+            i += 1
         elif ch in (";", "\n", "\r", "|"):
             flush_segment()
             if ch == "|" and i + 1 < n and command[i + 1] in ("|", "&"):
                 i += 1
+            i += 1
         elif ch == "&":
             if token and token[-1] in (">", "<"):
                 token.append(ch)
@@ -111,18 +266,25 @@ def split_shell_commands(command: str) -> list[list[str]]:
                 flush_segment()
                 if i + 1 < n and command[i + 1] == "&":
                     i += 1
-        elif ch == "\\" and i + 1 < n and command[i + 1] in (" ", "\t", '"', "'", ";", "|", "&", "\n"):
+            i += 1
+        elif ch == "\\" and i + 1 < n and command[i + 1] in (" ", "\t", '"', "'", ";", "|", "&", "\n", "(", ")", "{", "}", "$", "`"):
             i += 1
             token.append(command[i])
             in_token = True
+            i += 1
         else:
             token.append(ch)
             in_token = True
-        i += 1
+            i += 1
 
     if quote is not None:
         raise ValueError("unbalanced quote")
+    if paren_depth != 0:
+        raise ValueError("unbalanced parenthesis")
+    if brace_depth != 0:
+        raise ValueError("unbalanced brace")
     flush_segment()
+    segments.extend(nested_segments)
     return segments
 
 
@@ -133,6 +295,13 @@ def _command_name(raw: str) -> str:
 
 def _has_short_flag(arg: str, flag: str) -> bool:
     return arg.startswith("-") and not arg.startswith("--") and len(arg) > 1 and flag in arg[1:]
+
+
+def _normalize_reader_arg(arg: str) -> str:
+    candidate = REDIR_PREFIX.sub("", arg).lstrip("@")
+    if not WINDOWS_DRIVE.match(candidate):
+        candidate = REMOTE_HOST_PREFIX.sub("", candidate)
+    return candidate
 
 
 def _check_reader_segment(tokens: list[str]) -> str | None:
@@ -146,11 +315,11 @@ def _check_reader_segment(tokens: list[str]) -> str | None:
                 continue
             if arg.startswith("-"):
                 if "=" in arg:
-                    candidate = arg.split("=", 1)[1]
+                    candidate = _normalize_reader_arg(arg.split("=", 1)[1])
                     if candidate and ENV_NAME.match(Path(candidate.replace("\\", "/")).name):
                         return "comando lê um arquivo .env: segredos não entram no contexto do agente"
                 continue
-        candidate = arg.lstrip("<")
+        candidate = _normalize_reader_arg(arg)
         if candidate and ENV_NAME.match(Path(candidate.replace("\\", "/")).name):
             return "comando lê um arquivo .env: segredos não entram no contexto do agente"
     return None
@@ -198,6 +367,86 @@ def _check_git_segment(tokens: list[str]) -> str | None:
     return None
 
 
+def _unwrap_segment(tokens: list[str]) -> list[str]:
+    """Remove palavras-chave de controle, atribuições de ambiente e wrappers comuns no início do segmento."""
+    idx = 0
+    n = len(tokens)
+    while idx < n:
+        tok = tokens[idx]
+        if tok in SHELL_KEYWORDS or ENV_ASSIGNMENT.match(tok):
+            idx += 1
+            continue
+        cmd = _command_name(tok)
+        if cmd in WRAPPER_OPTS_WITH_VALUE:
+            opts_with_value = WRAPPER_OPTS_WITH_VALUE[cmd]
+            idx += 1
+            while idx < n:
+                opt = tokens[idx]
+                if opt == "--":
+                    idx += 1
+                    break
+                if opt in opts_with_value:
+                    idx += 2
+                    continue
+                if opt.startswith("-") and len(opt) > 1:
+                    idx += 1
+                    continue
+                break
+            if cmd == "timeout" and idx < n:
+                idx += 1  # pula o argumento posicional de duração
+            continue
+        break
+    return tokens[idx:]
+
+
+def _extract_nested_shell_command(tokens: list[str]) -> str | None:
+    """Extrai o script inline de invocações de shell aninhado (sh -c, bash -lc, cmd /c, pwsh -Command, etc.)."""
+    cmd = _command_name(tokens[0])
+    if cmd not in NESTED_SHELLS:
+        return None
+    idx = 1
+    n = len(tokens)
+    if cmd in POSIX_NESTED_SHELLS:
+        while idx < n:
+            tok = tokens[idx]
+            if tok == "--":
+                break
+            if tok in ("-o", "+o"):
+                idx += 2
+                continue
+            if tok == "-c" or tok == "--command" or _has_short_flag(tok, "c"):
+                return tokens[idx + 1] if idx + 1 < n else None
+            if tok.startswith(("-", "+")):
+                idx += 1
+                continue
+            break
+        return None
+    if cmd == "cmd":
+        while idx < n:
+            tok = tokens[idx].lower()
+            if tok in ("/c", "/k"):
+                if idx + 1 >= n:
+                    return None
+                return tokens[idx + 1] if idx + 2 == n else " ".join(tokens[idx + 1:])
+            if tok.startswith("/"):
+                idx += 1
+                continue
+            break
+        return None
+    if cmd in POWERSHELL_NESTED_SHELLS:
+        while idx < n:
+            tok = tokens[idx]
+            if tok == "--":
+                break
+            if tok.lower() in ("-command", "-c"):
+                if idx + 1 >= n:
+                    return None
+                return tokens[idx + 1] if idx + 2 == n else " ".join(tokens[idx + 1:])
+            idx += 1
+        return None
+    return None
+
+
 def _check_command_fallback(command: str) -> str | None:
     if ENV_IN_COMMAND.search(command):
         return "comando lê um arquivo .env: segredos não entram no contexto do agente"
@@ -207,21 +456,25 @@ def _check_command_fallback(command: str) -> str | None:
     return None
 
 
-def check_command(command: str) -> str | None:
+def check_command(command: str, _depth: int = 0) -> str | None:
+    if _depth > MAX_PARSE_DEPTH:
+        return _check_command_fallback(command)
     try:
-        segments = split_shell_commands(command)
+        segments = split_shell_commands(command, _depth)
     except ValueError:
         return _check_command_fallback(command)
     for tokens in segments:
-        start = 0
-        while start < len(tokens) and ENV_ASSIGNMENT.match(tokens[start]):
-            start += 1
-        if start >= len(tokens):
+        segment = _unwrap_segment(tokens)
+        if not segment:
             continue
-        segment = tokens[start:]
         reason = _check_reader_segment(segment) or _check_git_segment(segment)
         if reason:
             return reason
+        nested = _extract_nested_shell_command(segment)
+        if nested:
+            reason = check_command(nested, _depth + 1)
+            if reason:
+                return reason
     return None
 
 
