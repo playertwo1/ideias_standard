@@ -15,7 +15,7 @@ import os
 import sys
 import zipfile
 from pathlib import Path
-from urllib.error import URLError
+from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 KIT_VERSION = "1.5.0"  # igual ao arquivo VERSION (conferido nos testes)
@@ -36,8 +36,8 @@ def find_local_repo() -> Path | None:
             p = Path(__file__).resolve().parent.parent
             if (p / "template").is_dir() and (p / "scripts" / "check.py").is_file():
                 return p
-    except Exception:
-        pass
+    except (OSError, RuntimeError, ValueError):
+        return None
     return None
 
 
@@ -74,7 +74,7 @@ def remote_files():
 
 def adapt(rel: str, data: bytes, project_name: bytes) -> bytes:
     if rel.endswith(".md"):
-        data = data.replace("{{nome do projeto}}".encode("utf-8"), project_name)
+        data = data.replace(b"{{nome do projeto}}", project_name)
     if rel in HOOK_CONFIGS and os.name == "nt":
         data = data.replace(b'"python3 ', b'"python ')  # no Windows o interpretador é `python`
     return data
@@ -96,7 +96,7 @@ def stamp_version(path: Path) -> None:
             f"Corrija a sintaxe em {path} e execute novamente com --force."
         ) from err
     if not isinstance(data, dict):
-        raise ValueError(
+        raise ValueError(  # noqa: TRY004
             f"{CONFIG} deve conter um objeto JSON ({{...}}). Corrija {path} e execute novamente com --force."
         )
     if data.get("kit_version") != KIT_VERSION:
@@ -170,7 +170,12 @@ def main(argv: list[str]) -> int:
             updated=updated,
         )
     except (URLError, TimeoutError) as err:
-        detail = f"HTTP {err.code} ({err.reason})" if hasattr(err, "code") else str(getattr(err, "reason", err))
+        if isinstance(err, HTTPError):
+            detail = f"HTTP {err.code} ({err.reason})"
+        elif isinstance(err, URLError):
+            detail = str(err.reason)
+        else:
+            detail = str(err)
         print(
             f"erro de rede ao baixar o kit ({REPO_ZIP_URL}): {detail}.\n"
             "Próximo passo: verifique sua conexão com a internet/proxy e tente novamente, "
@@ -183,13 +188,6 @@ def main(argv: list[str]) -> int:
             f"erro: o arquivo ZIP do kit baixado está corrompido ou inválido ({err}).\n"
             "Próximo passo: tente executar novamente; se persistir, clone o repositório "
             "e execute `python scripts/init.py` localmente.",
-            file=sys.stderr,
-        )
-        return 1
-    except json.JSONDecodeError as err:
-        print(
-            f"erro: JSON inválido em {CONFIG} ({err.msg}, linha {err.lineno}, coluna {err.colno}).\n"
-            f"Próximo passo: corrija a sintaxe de {CONFIG} e execute novamente com --force.",
             file=sys.stderr,
         )
         return 1
