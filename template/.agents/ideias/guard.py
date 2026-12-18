@@ -271,9 +271,30 @@ def block(agent: str, reason: str) -> int:
 
 def load_verify() -> str:
     try:
-        return str(json.loads(CONFIG.read_text(encoding="utf-8")).get("verify", "")).strip()
-    except (OSError, ValueError):
+        raw = CONFIG.read_text(encoding="utf-8")
+    except FileNotFoundError:
         return ""
+    except UnicodeDecodeError as err:
+        raise ValueError(
+            ".agents/ideias.json: arquivo não está em UTF-8; converta para UTF-8 e tente novamente"
+        ) from err
+    except OSError as err:
+        detail = err.strerror or str(err)
+        raise ValueError(
+            f".agents/ideias.json: erro ao ler arquivo ({detail}); verifique permissões e se o arquivo está acessível"
+        ) from err
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError as err:
+        raise ValueError(
+            f".agents/ideias.json: JSON inválido ({err.msg}, linha {err.lineno}, coluna {err.colno})"
+        ) from err
+    if not isinstance(data, dict):
+        raise ValueError(".agents/ideias.json: JSON deve ser um objeto ({...})")  # noqa: TRY004
+    verify = data.get("verify", "")
+    if not isinstance(verify, str):
+        raise ValueError('.agents/ideias.json: campo "verify" deve ser uma string')  # noqa: TRY004
+    return verify.strip()
 
 
 def run_verify(verify: str) -> subprocess.CompletedProcess:
@@ -295,8 +316,15 @@ def failure_counter() -> Path:
 
 
 def stop(agent: str, event: dict) -> int:
-    verify = load_verify()
-    if not verify or not has_changes():
+    if not has_changes():
+        return 0
+    config_error = None
+    verify = ""
+    try:
+        verify = load_verify()
+    except ValueError as err:
+        config_error = str(err)
+    if not config_error and not verify:
         return 0
     counter = failure_counter()
     failures = int(counter.read_text()) if counter.is_file() and counter.read_text().strip().isdigit() else 0
@@ -304,6 +332,9 @@ def stop(agent: str, event: dict) -> int:
         counter.unlink(missing_ok=True)
         print("ideias guard: verificação continua falhando; registre o bloqueio em STATE.md como FAIL.", file=sys.stderr)
         return 0
+    if config_error:
+        counter.write_text(str(failures + 1))
+        return block(agent, f"{config_error}. Corrija antes de encerrar ou registre FAIL no STATE.md.")
     try:
         result = run_verify(verify)
     except subprocess.TimeoutExpired:
@@ -323,9 +354,16 @@ def main(argv: list[str]) -> int:
     if isinstance(sys.stderr, io.TextIOWrapper):
         sys.stderr.reconfigure(encoding="utf-8", errors="replace")
     mode = argv[0] if argv else ""
+    if mode in ("-h", "--help") or (mode in ("pre", "stop", "verify") and any(arg in ("-h", "--help") for arg in argv[1:])):
+        print(__doc__.strip())
+        return 0
     agent = argv[1] if len(argv) > 1 else "claude"
     if mode == "verify":
-        verify = load_verify()
+        try:
+            verify = load_verify()
+        except ValueError as err:
+            print(f"erro: {err}", file=sys.stderr)
+            return 1
         if not verify:
             print("NOT_RUN: defina \"verify\" em .agents/ideias.json")
             return 1
