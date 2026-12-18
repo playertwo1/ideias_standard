@@ -1,3 +1,4 @@
+import io
 import json
 import shutil
 import subprocess
@@ -5,6 +6,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 GUARD = ROOT / "template" / ".agents" / "ideias" / "guard.py"
@@ -62,7 +64,7 @@ class PreToolTest(unittest.TestCase):
 
     def run_guard(self, *args, stdin=""):
         return subprocess.run([sys.executable, str(GUARD), *args], input=stdin, capture_output=True,
-                              text=True, encoding="utf-8")
+                              text=True, encoding="utf-8", check=False)
 
     def test_exit_contract_per_agent(self):
         event = json.dumps(bash("cat .env"))
@@ -75,6 +77,25 @@ class PreToolTest(unittest.TestCase):
         self.assertEqual(self.run_guard("pre", "codex", stdin=json.dumps(bash("ls"))).returncode, 0)
         self.assertEqual(self.run_guard("pre", "claude", stdin="não é json").returncode, 0)
         self.assertEqual(self.run_guard("desconhecido").returncode, 1)
+
+    def test_help_flags_print_usage_to_stdout_and_exit_zero(self):
+        for flag in ("-h", "--help"):
+            with self.subTest(flag=flag):
+                res = self.run_guard(flag)
+                self.assertEqual(res.returncode, 0)
+                self.assertIn("Uso:", res.stdout)
+                self.assertEqual(res.stderr, "")
+        unknown = self.run_guard("desconhecido")
+        self.assertEqual(unknown.returncode, 1)
+        self.assertIn("Uso:", unknown.stderr)
+
+    def test_main_tolerates_streams_without_reconfigure(self):
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with mock.patch.object(sys, "stdout", stdout), mock.patch.object(sys, "stderr", stderr):
+            code = guard.main(["--help"])
+        self.assertEqual(code, 0)
+        self.assertIn("Uso:", stdout.getvalue())
+        self.assertEqual(stderr.getvalue(), "")
 
 
 class StopTest(unittest.TestCase):
@@ -99,13 +120,30 @@ class StopTest(unittest.TestCase):
         (self.tmp / ".agents" / "ideias.json").write_text(json.dumps({"kit_version": "1.5.0", "verify": cmd}),
                                                            encoding="utf-8")
 
-    def stop(self, event=None):
-        return subprocess.run([sys.executable, str(self.guard), "stop", "claude"], input=json.dumps(event or {}),
-                              capture_output=True, text=True, encoding="utf-8", cwd=self.tmp)
+    def stop(self, event=None, agent="claude"):
+        return subprocess.run([sys.executable, str(self.guard), "stop", agent], input=json.dumps(event or {}),
+                              capture_output=True, text=True, encoding="utf-8", cwd=self.tmp, check=False)
+
+    def run_verify_mode(self):
+        return subprocess.run([sys.executable, str(self.guard), "verify"],
+                              capture_output=True, text=True, encoding="utf-8", cwd=self.tmp, check=False)
 
     def test_no_verify_configured_allows_stop(self):
         self.set_verify("")
         self.assertEqual(self.stop().returncode, 0)
+
+    def test_missing_config_and_empty_verify_report_not_run(self):
+        self.assertEqual(self.stop().returncode, 0)
+        missing = self.run_verify_mode()
+        self.assertEqual(missing.returncode, 1)
+        self.assertIn("NOT_RUN", missing.stdout)
+        self.assertEqual(missing.stderr, "")
+
+        self.set_verify("")
+        empty = self.run_verify_mode()
+        self.assertEqual(empty.returncode, 1)
+        self.assertIn("NOT_RUN", empty.stdout)
+        self.assertEqual(empty.stderr, "")
 
     def test_failing_verify_blocks_until_retry_limit(self):
         self.set_verify(f'"{sys.executable}" -c "import sys; print(\'teste quebrou\'); sys.exit(3)"')
@@ -120,8 +158,87 @@ class StopTest(unittest.TestCase):
 
     def test_verify_mode(self):
         self.set_verify(f'"{sys.executable}" -c "import sys; sys.exit(4)"')
-        out = subprocess.run([sys.executable, str(self.guard), "verify"], capture_output=True, text=True)
+        out = self.run_verify_mode()
         self.assertEqual(out.returncode, 4)
+
+    def test_verify_mode_reports_invalid_config_errors(self):
+        config = self.tmp / ".agents" / "ideias.json"
+        cases = (
+            ("malformed_json", b"{broken", "JSON inválido"),
+            ("invalid_utf8", b"\xff\xfe", "UTF-8"),
+            ("non_object_json", b"[]", "objeto"),
+            ("non_string_verify_int", b'{"verify": 123}', "string"),
+            ("non_string_verify_list", b'{"verify": ["pytest"]}', "string"),
+        )
+        for label, payload, expected in cases:
+            with self.subTest(case=label):
+                config.write_bytes(payload)
+                res = self.run_verify_mode()
+                self.assertEqual(res.returncode, 1)
+                self.assertIn(expected, res.stderr)
+                self.assertNotIn("NOT_RUN", res.stdout)
+                self.assertNotIn("Traceback", res.stderr)
+
+        with self.subTest(case="unreadable_directory"):
+            config.unlink()
+            config.mkdir()
+            res = self.run_verify_mode()
+            self.assertEqual(res.returncode, 1)
+            self.assertIn("erro ao ler arquivo", res.stderr)
+            self.assertNotIn("NOT_RUN", res.stdout)
+            self.assertNotIn("Traceback", res.stderr)
+
+    def test_stop_blocks_invalid_config_with_uncommitted_changes(self):
+        config = self.tmp / ".agents" / "ideias.json"
+        cases = (
+            ("malformed_json", b"{broken", "JSON inválido"),
+            ("invalid_utf8", b"\xff\xfe", "UTF-8"),
+            ("non_object_json", b"[]", "objeto"),
+            ("non_string_verify", b'{"verify": 123}', "string"),
+        )
+        for label, payload, expected in cases:
+            with self.subTest(case=label):
+                (Path(tempfile.gettempdir()) / self.counter_name()).unlink(missing_ok=True)
+                config.write_bytes(payload)
+                claude = self.stop(agent="claude")
+                self.assertEqual(claude.returncode, 2)
+                self.assertIn(expected, claude.stderr)
+                self.assertNotIn("Traceback", claude.stderr)
+
+                (Path(tempfile.gettempdir()) / self.counter_name()).unlink(missing_ok=True)
+                anti = self.stop(agent="antigravity")
+                self.assertEqual(anti.returncode, 0)
+                body = json.loads(anti.stdout)
+                self.assertEqual(body["decision"], "deny")
+                self.assertIn(expected, body["reason"])
+
+    def test_stop_config_error_respects_retry_limit_and_stop_hook_active(self):
+        config = self.tmp / ".agents" / "ideias.json"
+        config.write_bytes(b"{broken")
+        self.assertEqual(self.stop({"stop_hook_active": True}).returncode, 0)
+
+        for _ in range(guard.MAX_STOP_FAILURES):
+            res = self.stop()
+            self.assertEqual(res.returncode, 2)
+            self.assertIn("JSON inválido", res.stderr)
+
+        final = self.stop()
+        self.assertEqual(final.returncode, 0)
+        self.assertIn("STATE.md", final.stderr)
+
+    def test_stop_skips_config_error_when_git_tree_is_clean(self):
+        config = self.tmp / ".agents" / "ideias.json"
+        config.write_bytes(b"{broken")
+        subprocess.run(["git", "add", "-A"], cwd=self.tmp, check=True)
+        subprocess.run(
+            ["git", "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-m", "init", "-q"],
+            cwd=self.tmp,
+            check=True,
+        )
+        res = self.stop()
+        self.assertEqual(res.returncode, 0)
+        self.assertEqual(res.stdout, "")
+        self.assertEqual(res.stderr, "")
 
 
 if __name__ == "__main__":
