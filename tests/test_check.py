@@ -1,6 +1,7 @@
 import contextlib
 import io
 import json
+import os
 import shutil
 import sys
 import tempfile
@@ -243,6 +244,61 @@ class CheckTest(unittest.TestCase):
         mini_msgs = messages(check.check(mini))
         self.assertIn("python .agents/ideias/guard.py verify", mini_msgs)
         self.assertNotIn("hook de fim", mini_msgs)
+
+    def test_markdown_files_skips_ignored_dirs_and_preserves_order(self):
+        p = self.copy("examples/command")
+        (p / "docs" / "z").mkdir(parents=True)
+        (p / "docs" / "a.md").write_text("# A\n", encoding="utf-8")
+        (p / "docs" / "z" / "b.md").write_text("# B\n", encoding="utf-8")
+        (p / "docs" / "pasta.md").mkdir()
+
+        ignored_files = [
+            p / "node_modules" / "pkg" / "broken.md",
+            p / ".venv" / "lib" / "broken.md",
+            p / "docs" / "build" / "broken.md",
+            p / "docs" / "z" / "arquivo" / "broken.md",
+        ]
+        for path in ignored_files:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("[quebrado](nao-existe.md)\n", encoding="utf-8")
+
+        found_files = list(check.markdown_files(p))
+        self.assertEqual(found_files, sorted(found_files))
+        self.assertIn(p / "docs" / "a.md", found_files)
+        self.assertIn(p / "docs" / "z" / "b.md", found_files)
+        self.assertNotIn(p / "docs" / "pasta.md", found_files)
+        for path in ignored_files:
+            self.assertNotIn(path, found_files)
+        self.assertEqual(check.check(p), [])
+
+    def test_markdown_files_prunes_skip_dirs_during_os_walk(self):
+        p = self.copy("examples/command")
+        for path in (
+            p / "node_modules" / "pkg" / "deep" / "broken.md",
+            p / "docs" / "build" / "sub" / "broken.md",
+        ):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("[quebrado](nao-existe.md)\n", encoding="utf-8")
+
+        real_walk = os.walk
+        visited: list[Path] = []
+
+        def spy_walk(top, *args, **kwargs):
+            for dirpath, dirnames, filenames in real_walk(top, *args, **kwargs):
+                visited.append(Path(dirpath))
+                yield dirpath, dirnames, filenames
+
+        with mock.patch.object(check.os, "walk", side_effect=spy_walk):
+            found_files = list(check.markdown_files(p))
+
+        self.assertTrue(visited)
+        for visited_dir in visited:
+            rel_parts = visited_dir.relative_to(p).parts
+            self.assertFalse(
+                any(part in check.SKIP_DIRS for part in rel_parts),
+                f"os.walk desceu em pasta ignorada: {visited_dir}",
+            )
+        self.assertFalse(any("node_modules" in f.parts or "build" in f.parts for f in found_files))
 
 
 if __name__ == "__main__":
