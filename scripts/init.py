@@ -5,8 +5,8 @@ Uso:
   python scripts/init.py <destino> [--name "Nome do Projeto"] [--minimal] [--with-design] [--force]
 
 Execução remota direta (sem clonar; baixa a versão fixa do kit, não a main):
-  curl -sSL https://raw.githubusercontent.com/playertwo1/ideias_standard/v1.5.0/scripts/init.py | python3 - meu-projeto
-  irm https://raw.githubusercontent.com/playertwo1/ideias_standard/v1.5.0/scripts/init.py | python - meu-projeto
+  curl -sSL https://raw.githubusercontent.com/playertwo1/ideias_standard/v1.6.0/scripts/init.py | python3 - meu-projeto
+  irm https://raw.githubusercontent.com/playertwo1/ideias_standard/v1.6.0/scripts/init.py | python - meu-projeto
 """
 import argparse
 import io
@@ -20,7 +20,7 @@ from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
-KIT_VERSION = "1.5.0"  # igual ao arquivo VERSION (conferido nos testes)
+KIT_VERSION = "1.6.0"  # igual ao arquivo VERSION (conferido nos testes)
 REPO_ZIP_URL = f"https://github.com/playertwo1/ideias_standard/archive/refs/tags/v{KIT_VERSION}.zip"
 CHECKER_DEST = ".agents/ideias/check.py"
 GUARD_DEST = ".agents/ideias/guard.py"

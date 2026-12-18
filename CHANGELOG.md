@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.6.0 — 2026-12-18
+Endurecimento do guard e do init, com diagnósticos melhores. Sem quebra de compatibilidade.
+- **`guard.py`:** parser recursivo de segmentos de shell que desembrulha wrappers (#10); tokens de shell para as checagens de env e git (#4); validação de `ideias.json` e das flags da CLI (#7).
+- **`init.py`:** CLI mais rígida, leitura UTF-8 e upgrade do kit por `--force` (#5); adaptação de template conforme o modo (#9); baixa a tag `v1.6.0`.
+- **`check.py`:** diagnósticos por linha (#9); `markdown_files` poda diretórios ignorados com `os.walk` (#6).
+- **CI:** gates de Ruff e Mypy, com as correções estáticas apontadas por eles (#8).
+
 ## 1.5.0 — 2026-12-08
 Alinhamento com Claude Code, Codex e Antigravity/Gemini. Decisões em `docs/questionario/2026-12-08-v1-5-alinhamento.md`; fontes R29–R37 em `docs/PESQUISA.md`.
 - **Skills no lugar de docs de procedimento:** `docs/WATCHDOG.md` → skill `cuidar-da-execucao`; `docs/AUDIT.md` (+ modelo `REVIEW`) → `auditar`; `docs/RELEASE_CHECKLIST.md` → `fechar-entrega`; `docs/templates/FEATURE` e `EXECUTION_PLAN` → `planejar-feature`. Fonte em `.agents/skills/` (Codex, Antigravity), espelho idêntico em `.claude/skills/` (Claude Code).
