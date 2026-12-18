@@ -11,6 +11,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 import check  # noqa: E402
+import init  # noqa: E402
 
 
 def levels(found):
@@ -198,6 +199,50 @@ class CheckTest(unittest.TestCase):
         self.assertTrue(found_os)
         self.assertTrue(all(lvl == "FAIL" for lvl, _ in found_os))
         self.assertIn("erro ao ler arquivo", messages(found_os))
+
+    def test_placeholder_diagnostics_include_exact_line_numbers_in_text_and_json(self):
+        p = self.copy("examples/command")
+        (p / "README.md").write_text("# App\n\n{{resumo}}\n\nTexto\n\n{{comando}}\n", encoding="utf-8")
+        (p / "AGENTS.md").write_text("# AGENTS\n- {{regra}}\n", encoding="utf-8")
+
+        out_text = io.StringIO()
+        with contextlib.redirect_stdout(out_text):
+            code_text = check.main([str(p)])
+        self.assertEqual(code_text, 1)
+        text = out_text.getvalue()
+        self.assertIn("FAIL README.md: 2 linha(s) com {{placeholder}} não preenchido (linhas: 3, 7)", text)
+        self.assertIn("FAIL AGENTS.md: 1 linha(s) com {{placeholder}} não preenchido (linha: 2)", text)
+
+        out_json = io.StringIO()
+        with contextlib.redirect_stdout(out_json):
+            code_json = check.main([str(p), "--json"])
+        self.assertEqual(code_json, 1)
+        data = json.loads(out_json.getvalue())
+        msgs = [f["message"] for f in data["findings"]]
+        self.assertIn("README.md: 2 linha(s) com {{placeholder}} não preenchido (linhas: 3, 7)", msgs)
+        self.assertIn("AGENTS.md: 1 linha(s) com {{placeholder}} não preenchido (linha: 2)", msgs)
+
+    def test_empty_verify_warning_is_hook_aware(self):
+        p = self.copy("examples/command")
+        (p / ".agents" / "ideias.json").write_text('{"kit_version": "1.5.0", "verify": ""}', encoding="utf-8")
+        (p / ".claude").mkdir(parents=True, exist_ok=True)
+        (p / ".claude" / "settings.json").write_text("{}", encoding="utf-8")
+        with_hooks = messages(check.check(p))
+        self.assertIn("hook de fim", with_hooks)
+
+        for rel in (".claude/settings.json", ".codex/hooks.json", ".agents/hooks.json"):
+            target = p / rel
+            if target.exists():
+                target.unlink()
+        without_hooks = messages(check.check(p))
+        self.assertIn("python .agents/ideias/guard.py verify", without_hooks)
+        self.assertNotIn("hook de fim", without_hooks)
+
+        mini = self.tmp / "minimal_verify"
+        init.init_project(mini, minimal=True)
+        mini_msgs = messages(check.check(mini))
+        self.assertIn("python .agents/ideias/guard.py verify", mini_msgs)
+        self.assertNotIn("hook de fim", mini_msgs)
 
 
 if __name__ == "__main__":
