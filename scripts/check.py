@@ -6,7 +6,9 @@ Saída: 0 OK, 1 falhou (ou aviso com --strict), 2 erro de uso.
 Não substitui testes, lint ou build do projeto.
 """
 import argparse
+import fnmatch
 import json
+import os
 import re
 import subprocess
 import sys
@@ -47,10 +49,14 @@ def read_utf8(
 
 
 def markdown_files(root: Path):
-    for path in sorted(root.rglob("*.md")):
-        rel = path.relative_to(root).parts
-        if not any(p in SKIP_DIRS for p in rel[:-1]):
-            yield path
+    paths = []
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS]
+        base = Path(dirpath)
+        for name in filenames:
+            if fnmatch.fnmatch(name, "*.md"):
+                paths.append(base / name)
+    yield from sorted(paths)
 
 
 def broken_links(
