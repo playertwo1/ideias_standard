@@ -12,11 +12,11 @@ Princípios: menos contexto, mais sinal · o que não pode falhar é mecanismo, 
 
 ```bash
 # Linux / macOS
-curl -sSL https://raw.githubusercontent.com/playertwo1/ideias_standard/v1.5.0/scripts/init.py | python3 - meu-projeto
+curl -sSL https://raw.githubusercontent.com/playertwo1/ideias_standard/v1.6.0/scripts/init.py | python3 - meu-projeto
 ```
 ```powershell
 # Windows (PowerShell)
-irm https://raw.githubusercontent.com/playertwo1/ideias_standard/v1.5.0/scripts/init.py | python - meu-projeto
+irm https://raw.githubusercontent.com/playertwo1/ideias_standard/v1.6.0/scripts/init.py | python - meu-projeto
 ```
 
 Com o repositório clonado: `python scripts/init.py ../meu-projeto [--name "Nome"] [--minimal] [--with-design] [--force]`. O init baixa a versão fixa do kit (tag), não a `main`. `DESIGN.md` é opcional e entra com `--with-design` (`--no-design` segue aceito por compatibilidade). `--force` aceita pasta não vazia, só adiciona o que falta e nunca sobrescreve arquivo do projeto; serve também para atualizar o kit (renova `check.py`, `guard.py` e a `kit_version`). `--minimal` cria os documentos obrigatórios, as pontes, o checker, `.agents/ideias/guard.py` e `.agents/ideias.json` (sem skills nem hooks).
