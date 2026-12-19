@@ -160,6 +160,78 @@ class PreToolTest(unittest.TestCase):
         ):
             self.assertIsNone(guard.find_violation(bash(cmd)), cmd)
 
+    def test_blocks_compact_leading_and_non_reader_input_redirections(self):
+        for cmd in (
+            "cat<.env",
+            "< .env cat",
+            "<.env cat",
+            "0<.env cat",
+            "grep KEY<.env",
+            "cat 0< .env",
+            "cat <> .env",
+            "3<>.env cat",
+            "wc -l < .env",
+            "< .env",
+            "2>&1 git reset --hard",
+            "> /tmp/out git push --force",
+        ):
+            self.assertIsNotNone(guard.find_violation(bash(cmd)), cmd)
+        for cmd in (
+            "< .env.example cat",
+            "cat 0<.env.sample",
+            "cat < .env.template",
+            "cat < .envrc",
+            "echo .env >> .gitignore",
+            "echo .env > out.txt",
+            'echo "<" .env',
+            r"echo \< .env",
+            "cat <<< .env",
+            "cat << .env",
+        ):
+            self.assertIsNone(guard.find_violation(bash(cmd)), cmd)
+
+    def test_blocks_posix_nested_shell_options_and_env_split_string(self):
+        for cmd in (
+            "sh -c -- 'cat .env'",
+            "bash -c -- 'git push --force'",
+            "sh -c -e 'cat .env'",
+            "bash -c -x 'git reset --hard'",
+            "sh -c -o errexit 'cat .env'",
+            "bash -c -o pipefail -- 'cat .env'",
+            'env -S "cat .env"',
+            'env -iS "cat .env"',
+            'env -iS"cat .env"',
+            'env --split-string="git push --force"',
+            'env --split-string "git reset --hard"',
+            'sudo env -u FOO -S "cat .env"',
+            'env -S "cat" .env',
+            'env -S "git push" --force',
+            'env -S \'cat ".env\'',
+        ):
+            self.assertIsNotNone(guard.find_violation(bash(cmd)), cmd)
+        for cmd in (
+            "bash script.sh -c 'cat .env'",
+            "bash -x script.sh -c 'cat .env'",
+            "sh -- -c 'cat .env'",
+            'env -S "echo ok" cat .env',
+            'env -S "cat .env.example"',
+        ):
+            self.assertIsNone(guard.find_violation(bash(cmd)), cmd)
+
+    def test_parse_shell_segments_and_split_shell_commands_compat(self):
+        segments = guard.parse_shell_segments("0<.env cat && echo .env >> .gitignore")
+        self.assertEqual(
+            segments,
+            [
+                guard.ShellSegment(argv=["cat"], input_redirs=[".env"]),
+                guard.ShellSegment(argv=["echo", ".env"], input_redirs=[]),
+            ],
+        )
+        self.assertEqual(
+            guard.split_shell_commands("0<.env cat && echo .env >> .gitignore"),
+            [["cat"], ["echo", ".env"]],
+        )
+
     def run_guard(self, *args, stdin=""):
         return subprocess.run([sys.executable, str(GUARD), *args], input=stdin, capture_output=True,
                               text=True, encoding="utf-8", check=False)

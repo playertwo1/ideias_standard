@@ -16,6 +16,7 @@ import re
 import subprocess
 import sys
 import tempfile
+from dataclasses import dataclass, field
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -56,7 +57,7 @@ WRAPPER_OPTS_WITH_VALUE = {
         "-r", "--role", "-t", "--type", "-C", "--close-from", "-D", "--chdir",
         "-R", "--chroot", "-T", "--command-timeout", "-U", "--other-user",
     },
-    "env": {"-u", "--unset", "-C", "--chdir", "-P", "--block-signal", "--default-signal", "--ignore-signal"},
+    "env": {"-u", "--unset", "-C", "--chdir", "-P", "-S", "--split-string", "--block-signal", "--default-signal", "--ignore-signal"},
     "command": set(),
     "time": {"-f", "--format", "-o", "--output"},
     "builtin": set(),
@@ -68,7 +69,15 @@ WRAPPER_OPTS_WITH_VALUE = {
 POSIX_NESTED_SHELLS = {"sh", "bash", "zsh", "dash", "ash", "ksh"}
 POWERSHELL_NESTED_SHELLS = {"powershell", "pwsh"}
 NESTED_SHELLS = POSIX_NESTED_SHELLS | POWERSHELL_NESTED_SHELLS | {"cmd"}
+INPUT_REDIR_OPS = {"<", "<>"}
+ENV_SHORT_OPTS_WITH_VALUE = {"u", "C", "P"}
 COMMAND_KEYS = {"command", "commandline", "cmd", "script"}
+
+
+@dataclass
+class ShellSegment:
+    argv: list[str] = field(default_factory=list)
+    input_redirs: list[str] = field(default_factory=list)
 
 
 def _scan_backtick_substitution(command: str, start: int, in_double_quote: bool) -> tuple[str, int]:
@@ -159,16 +168,40 @@ def _scan_dollar_substitution(command: str, start: int, _depth: int = 0) -> tupl
     raise ValueError("unbalanced command substitution")
 
 
-def split_shell_commands(command: str, _depth: int = 0) -> list[list[str]]:
-    """Divide um comando shell em segmentos simples e tokens, extraindo subshells e substituições."""
+def _build_shell_segment(raw_tokens: list[tuple[bool, str]]) -> ShellSegment:
+    """Separa palavras de comando (argv) dos alvos de redirecionamento de entrada."""
+    argv: list[str] = []
+    input_redirs: list[str] = []
+    idx = 0
+    n = len(raw_tokens)
+    while idx < n:
+        is_redir, tok = raw_tokens[idx]
+        if is_redir:
+            op = tok.lstrip("0123456789")
+            if idx + 1 < n and not raw_tokens[idx + 1][0]:
+                target = raw_tokens[idx + 1][1]
+                if op in INPUT_REDIR_OPS:
+                    input_redirs.append(target)
+                idx += 2
+                continue
+            idx += 1
+            continue
+        argv.append(tok)
+        idx += 1
+    return ShellSegment(argv=argv, input_redirs=input_redirs)
+
+
+def parse_shell_segments(command: str, _depth: int = 0) -> list[ShellSegment]:
+    """Divide um comando shell em segmentos estruturados (argv + input_redirs), extraindo subshells e substituições."""
     if _depth > MAX_PARSE_DEPTH:
         raise ValueError("max recursion depth exceeded")
 
-    segments: list[list[str]] = []
-    nested_segments: list[list[str]] = []
-    tokens: list[str] = []
+    segments: list[ShellSegment] = []
+    nested_segments: list[ShellSegment] = []
+    raw_tokens: list[tuple[bool, str]] = []
     token: list[str] = []
     in_token = False
+    token_quoted = False
     quote: str | None = None
     paren_depth = 0
     brace_depth = 0
@@ -176,17 +209,20 @@ def split_shell_commands(command: str, _depth: int = 0) -> list[list[str]]:
     n = len(command)
 
     def flush_token():
-        nonlocal in_token
+        nonlocal in_token, token_quoted
         if in_token:
-            tokens.append("".join(token))
+            raw_tokens.append((False, "".join(token)))
             token.clear()
             in_token = False
+            token_quoted = False
 
     def flush_segment():
         flush_token()
-        if tokens:
-            segments.append(list(tokens))
-            tokens.clear()
+        if raw_tokens:
+            segment = _build_shell_segment(raw_tokens)
+            if segment.argv or segment.input_redirs:
+                segments.append(segment)
+            raw_tokens.clear()
 
     while i < n:
         ch = command[i]
@@ -207,10 +243,10 @@ def split_shell_commands(command: str, _depth: int = 0) -> list[list[str]]:
                 i += 1
             elif ch == "$" and i + 1 < n and command[i + 1] == "(":
                 inner, i = _scan_dollar_substitution(command, i, _depth + 1)
-                nested_segments.extend(split_shell_commands(inner, _depth + 1))
+                nested_segments.extend(parse_shell_segments(inner, _depth + 1))
             elif ch == "`":
                 inner, i = _scan_backtick_substitution(command, i, True)
-                nested_segments.extend(split_shell_commands(inner, _depth + 1))
+                nested_segments.extend(parse_shell_segments(inner, _depth + 1))
             else:
                 token.append(ch)
                 i += 1
@@ -219,6 +255,7 @@ def split_shell_commands(command: str, _depth: int = 0) -> list[list[str]]:
         if ch in ("'", '"'):
             quote = ch
             in_token = True
+            token_quoted = True
             i += 1
         elif ch in (" ", "\t"):
             flush_token()
@@ -228,12 +265,14 @@ def split_shell_commands(command: str, _depth: int = 0) -> list[list[str]]:
                 i += 1
         elif ch == "$" and i + 1 < n and command[i + 1] == "(":
             inner, i = _scan_dollar_substitution(command, i, _depth + 1)
-            nested_segments.extend(split_shell_commands(inner, _depth + 1))
+            nested_segments.extend(parse_shell_segments(inner, _depth + 1))
             in_token = True
+            token_quoted = True
         elif ch == "`":
             inner, i = _scan_backtick_substitution(command, i, False)
-            nested_segments.extend(split_shell_commands(inner, _depth + 1))
+            nested_segments.extend(parse_shell_segments(inner, _depth + 1))
             in_token = True
+            token_quoted = True
         elif ch == "(":
             flush_segment()
             paren_depth += 1
@@ -259,18 +298,52 @@ def split_shell_commands(command: str, _depth: int = 0) -> list[list[str]]:
             if ch == "|" and i + 1 < n and command[i + 1] in ("|", "&"):
                 i += 1
             i += 1
+        elif ch in ("<", ">"):
+            fd = ""
+            if in_token and not token_quoted and token and all(c.isdigit() for c in token):
+                fd = "".join(token)
+                token.clear()
+                in_token = False
+                token_quoted = False
+            else:
+                flush_token()
+            if ch == "<":
+                if command[i:i + 3] in ("<<<", "<<-"):
+                    op = command[i:i + 3]
+                    i += 3
+                elif command[i:i + 2] in ("<>", "<&", "<<"):
+                    op = command[i:i + 2]
+                    i += 2
+                else:
+                    op = "<"
+                    i += 1
+            else:
+                if command[i:i + 2] in (">>", ">&", ">|"):
+                    op = command[i:i + 2]
+                    i += 2
+                else:
+                    op = ">"
+                    i += 1
+            raw_tokens.append((True, fd + op))
         elif ch == "&":
-            if token and token[-1] in (">", "<"):
-                token.append(ch)
+            if i + 1 < n and command[i + 1] == ">":
+                flush_token()
+                if command[i:i + 3] == "&>>":
+                    raw_tokens.append((True, "&>>"))
+                    i += 3
+                else:
+                    raw_tokens.append((True, "&>"))
+                    i += 2
             else:
                 flush_segment()
                 if i + 1 < n and command[i + 1] == "&":
                     i += 1
-            i += 1
-        elif ch == "\\" and i + 1 < n and command[i + 1] in (" ", "\t", '"', "'", ";", "|", "&", "\n", "(", ")", "{", "}", "$", "`"):
+                i += 1
+        elif ch == "\\" and i + 1 < n and command[i + 1] in (" ", "\t", '"', "'", ";", "|", "&", "\n", "(", ")", "{", "}", "$", "`", "<", ">"):
             i += 1
             token.append(command[i])
             in_token = True
+            token_quoted = True
             i += 1
         else:
             token.append(ch)
@@ -286,6 +359,11 @@ def split_shell_commands(command: str, _depth: int = 0) -> list[list[str]]:
     flush_segment()
     segments.extend(nested_segments)
     return segments
+
+
+def split_shell_commands(command: str, _depth: int = 0) -> list[list[str]]:
+    """Compatibilidade: retorna apenas as palavras de comando (argv) de cada segmento."""
+    return [seg.argv for seg in parse_shell_segments(command, _depth) if seg.argv]
 
 
 def _command_name(raw: str) -> str:
@@ -304,6 +382,18 @@ def _normalize_reader_arg(arg: str) -> str:
     return candidate
 
 
+def _is_secret_env_path(arg: str) -> bool:
+    candidate = _normalize_reader_arg(arg)
+    return bool(candidate and ENV_NAME.match(Path(candidate.replace("\\", "/")).name))
+
+
+def _check_input_redirs(input_redirs: list[str]) -> str | None:
+    for target in input_redirs:
+        if _is_secret_env_path(target):
+            return "comando lê um arquivo .env: segredos não entram no contexto do agente"
+    return None
+
+
 def _check_reader_segment(tokens: list[str]) -> str | None:
     if _command_name(tokens[0]) not in READER_COMMANDS:
         return None
@@ -314,13 +404,10 @@ def _check_reader_segment(tokens: list[str]) -> str | None:
                 after_double_dash = True
                 continue
             if arg.startswith("-"):
-                if "=" in arg:
-                    candidate = _normalize_reader_arg(arg.split("=", 1)[1])
-                    if candidate and ENV_NAME.match(Path(candidate.replace("\\", "/")).name):
-                        return "comando lê um arquivo .env: segredos não entram no contexto do agente"
+                if "=" in arg and _is_secret_env_path(arg.split("=", 1)[1]):
+                    return "comando lê um arquivo .env: segredos não entram no contexto do agente"
                 continue
-        candidate = _normalize_reader_arg(arg)
-        if candidate and ENV_NAME.match(Path(candidate.replace("\\", "/")).name):
+        if _is_secret_env_path(arg):
             return "comando lê um arquivo .env: segredos não entram no contexto do agente"
     return None
 
@@ -367,10 +454,31 @@ def _check_git_segment(tokens: list[str]) -> str | None:
     return None
 
 
-def _unwrap_segment(tokens: list[str]) -> list[str]:
+def _extract_env_split_string(tokens: list[str], idx: int) -> tuple[str | None, int]:
+    """Extrai o payload de env -S, --split-string, --split-string=... ou flags curtas contendo S."""
+    opt = tokens[idx]
+    if opt in ("-S", "--split-string"):
+        return (tokens[idx + 1] if idx + 1 < len(tokens) else ""), idx + 2
+    if opt.startswith("--split-string="):
+        return opt.split("=", 1)[1], idx + 1
+    if opt.startswith("-") and not opt.startswith("--") and len(opt) > 1:
+        for pos in range(1, len(opt)):
+            flag = opt[pos]
+            if flag in ENV_SHORT_OPTS_WITH_VALUE:
+                return None, idx
+            if flag == "S":
+                if pos + 1 < len(opt):
+                    return opt[pos + 1:], idx + 1
+                return (tokens[idx + 1] if idx + 1 < len(tokens) else ""), idx + 2
+    return None, idx
+
+
+def _unwrap_segment(tokens: list[str], _depth: int = 0) -> tuple[list[str], list[str]]:
     """Remove palavras-chave de controle, atribuições de ambiente e wrappers comuns no início do segmento."""
     idx = 0
     n = len(tokens)
+    split_payloads: list[str] = []
+    splice_count = 0
     while idx < n:
         tok = tokens[idx]
         if tok in SHELL_KEYWORDS or ENV_ASSIGNMENT.match(tok):
@@ -385,6 +493,22 @@ def _unwrap_segment(tokens: list[str]) -> list[str]:
                 if opt == "--":
                     idx += 1
                     break
+                if cmd == "env":
+                    payload, next_idx = _extract_env_split_string(tokens, idx)
+                    if payload is not None:
+                        split_payloads.append(payload)
+                        idx = next_idx
+                        if idx < n and splice_count < MAX_PARSE_DEPTH:
+                            try:
+                                parsed = parse_shell_segments(payload, _depth + 1)
+                            except ValueError:
+                                parsed = []
+                            if len(parsed) == 1 and parsed[0].argv:
+                                tokens = [*parsed[0].argv, *tokens[idx:]]
+                                idx = 0
+                                n = len(tokens)
+                                splice_count += 1
+                        continue
                 if opt in opts_with_value:
                     idx += 2
                     continue
@@ -396,7 +520,7 @@ def _unwrap_segment(tokens: list[str]) -> list[str]:
                 idx += 1  # pula o argumento posicional de duração
             continue
         break
-    return tokens[idx:]
+    return tokens[idx:], split_payloads
 
 
 def _extract_nested_shell_command(tokens: list[str]) -> str | None:
@@ -407,20 +531,26 @@ def _extract_nested_shell_command(tokens: list[str]) -> str | None:
     idx = 1
     n = len(tokens)
     if cmd in POSIX_NESTED_SHELLS:
+        has_c = False
         while idx < n:
             tok = tokens[idx]
-            if tok == "--":
+            if tok in ("--", "-"):
+                idx += 1
                 break
-            if tok in ("-o", "+o"):
+            if tok in ("-o", "+o", "-O", "+O"):
                 idx += 2
                 continue
-            if tok == "-c" or tok == "--command" or _has_short_flag(tok, "c"):
-                return tokens[idx + 1] if idx + 1 < n else None
+            if tok.startswith("--command="):
+                return tok.split("=", 1)[1]
+            if tok in ("-c", "--command") or _has_short_flag(tok, "c"):
+                has_c = True
+                idx += 1
+                continue
             if tok.startswith(("-", "+")):
                 idx += 1
                 continue
             break
-        return None
+        return tokens[idx] if has_c and idx < n else None
     if cmd == "cmd":
         while idx < n:
             tok = tokens[idx].lower()
@@ -460,11 +590,18 @@ def check_command(command: str, _depth: int = 0) -> str | None:
     if _depth > MAX_PARSE_DEPTH:
         return _check_command_fallback(command)
     try:
-        segments = split_shell_commands(command, _depth)
+        segments = parse_shell_segments(command, _depth)
     except ValueError:
         return _check_command_fallback(command)
-    for tokens in segments:
-        segment = _unwrap_segment(tokens)
+    for raw_segment in segments:
+        reason = _check_input_redirs(raw_segment.input_redirs)
+        if reason:
+            return reason
+        segment, split_payloads = _unwrap_segment(raw_segment.argv, _depth)
+        for payload in split_payloads:
+            reason = check_command(payload, _depth + 1)
+            if reason:
+                return reason
         if not segment:
             continue
         reason = _check_reader_segment(segment) or _check_git_segment(segment)
