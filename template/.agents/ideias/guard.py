@@ -29,17 +29,29 @@ READER_COMMANDS = {
     "curl", "get-content", "gc", "select-string",
 }
 READERS = "(" + "|".join(sorted(READER_COMMANDS)) + ")"
-ENV_IN_COMMAND = re.compile(
-    READERS + r"\b[^|;&\n]*?(?<![\w.-])\.env(?:\.(?!example(?![\w.-])|sample(?![\w.-])|template(?![\w.-]))[\w.-]+)?(?![\w.-])",
+FALLBACK_SEGMENT_SPLIT = re.compile(r"[|;&\n]")
+FALLBACK_READER = re.compile(READERS + r"\b", re.IGNORECASE)
+FALLBACK_ENV_TARGET = re.compile(
+    r"(?<![\w.-])\.env(?:\.(?!example(?![\w.-])|sample(?![\w.-])|template(?![\w.-]))[\w.-]+)?(?![\w.-])",
     re.IGNORECASE,
 )
-DANGEROUS = [
-    (re.compile(r"\bgit\b[^|;&\n]*\bpush\b[^|;&\n]*(\s--force(?:-with-lease(?:=[^\s;|&\"']*)?)?(?![\w-])|\s-[a-zA-Z]*f[a-zA-Z]*(?![\w-]))"),
-     "force push reescreve o histórico remoto"),
-    (re.compile(r"\bgit\b[^|;&\n]*\breset\b[^|;&\n]*\s--hard(?![\w-])"),
-     "git reset --hard descarta trabalho local"),
-    (re.compile(r"\bgit\b[^|;&\n]*\bclean\b[^|;&\n]*(\s--force(?![\w-])|\s-[a-zA-Z]*f[a-zA-Z]*(?![\w-]))"),
-     "git clean -f apaga arquivos não versionados"),
+FALLBACK_GIT = re.compile(r"\bgit\b")
+FALLBACK_DANGEROUS_GIT = [
+    (
+        re.compile(r"\bpush\b"),
+        re.compile(r"\s--force(?:-with-lease(?:=[^\s;|&\"']*)?)?(?![\w-])|\s-[a-eg-zA-Z]*f[a-zA-Z]*(?![\w-])"),
+        "force push reescreve o histórico remoto",
+    ),
+    (
+        re.compile(r"\breset\b"),
+        re.compile(r"\s--hard(?![\w-])"),
+        "git reset --hard descarta trabalho local",
+    ),
+    (
+        re.compile(r"\bclean\b"),
+        re.compile(r"\s--force(?![\w-])|\s-[a-eg-zA-Z]*f[a-zA-Z]*(?![\w-])"),
+        "git clean -f apaga arquivos não versionados",
+    ),
 ]
 GIT_GLOBAL_OPTS_WITH_VALUE = {
     "-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env",
@@ -448,11 +460,21 @@ def _extract_nested_shell_command(tokens: list[str]) -> str | None:
 
 
 def _check_command_fallback(command: str) -> str | None:
-    if ENV_IN_COMMAND.search(command):
-        return "comando lê um arquivo .env: segredos não entram no contexto do agente"
-    for pattern, why in DANGEROUS:
-        if pattern.search(command):
-            return f"{why}; exige aprovação humana (AGENTS.md, regra 3). A pessoa roda o comando, se quiser"
+    segments = FALLBACK_SEGMENT_SPLIT.split(command)
+    for seg in segments:
+        m_reader = FALLBACK_READER.search(seg)
+        if m_reader and FALLBACK_ENV_TARGET.search(seg, m_reader.end()):
+            return "comando lê um arquivo .env: segredos não entram no contexto do agente"
+    git_segments = [
+        (seg, m_git.end())
+        for seg in segments
+        if (m_git := FALLBACK_GIT.search(seg)) is not None
+    ]
+    for subcommand_re, flag_re, why in FALLBACK_DANGEROUS_GIT:
+        for seg, git_end in git_segments:
+            m_sub = subcommand_re.search(seg, git_end)
+            if m_sub and flag_re.search(seg, m_sub.end()):
+                return f"{why}; exige aprovação humana (AGENTS.md, regra 3). A pessoa roda o comando, se quiser"
     return None
 
 

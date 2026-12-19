@@ -4,6 +4,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -159,6 +160,74 @@ class PreToolTest(unittest.TestCase):
             deep_benign,
         ):
             self.assertIsNone(guard.find_violation(bash(cmd)), cmd)
+
+    def test_fallback_detection_parity_and_precedence(self):
+        for cmd in (
+            'cat ".env',
+            'CAT ".ENV.LOCAL',
+            'grep KEY ".env.production.local',
+            'Get-Content ".env',
+            'git push --force "main',
+            'git push --force-with-lease "main',
+            'git push --force-with-lease=refs/heads/main:abc "x',
+            'git push -f "main',
+            'git push -uf origin "main',
+            'git -C repo push -uf "main',
+            'git reset --hard "HEAD~1',
+            'git clean --force "dir',
+            'git clean -f "dir',
+            'git clean -fdx "dir',
+        ):
+            self.assertIsNotNone(guard.find_violation(bash(cmd)), cmd)
+
+        for cmd in (
+            'cat ".env.example',
+            'cat ".env.sample',
+            'cat ".env.template',
+            'cat ".envrc',
+            'cat foo; echo ".env',
+            'git push "origin main',
+            'git push\n--force "x',
+            'git push; echo --force "x',
+            'git reset --soft "HEAD~1',
+            'git clean -n "dir',
+            'git push --forceful "main',
+            'git reset --harder "HEAD~1',
+            'git clean -foo- "dir',
+        ):
+            self.assertIsNone(guard.find_violation(bash(cmd)), cmd)
+
+        env_and_git = 'git push --force "main; cat .env'
+        reason = guard.find_violation(bash(env_and_git))
+        self.assertIsNotNone(reason)
+        assert reason is not None
+        self.assertIn(".env", reason)
+
+        clean_and_push = 'git clean -f "dir; git push --force'
+        git_reason = guard.find_violation(bash(clean_and_push))
+        self.assertIsNotNone(git_reason)
+        assert git_reason is not None
+        self.assertIn("force push", git_reason)
+
+    def test_fallback_linear_timing_on_pathological_inputs(self):
+        heredoc_with_apostrophe = (
+            "cat <<'EOF' > notes.txt\n"
+            + "git push origin main doesn't force anything here\n" * 60
+            + "EOF\n"
+        )
+        cases = (
+            ("repeated_git_push", "git push " * 500 + '"'),
+            ("repeated_reader", "cat foo " * 1000 + '"'),
+            ("heredoc_apostrophe", heredoc_with_apostrophe),
+            ("long_f_flag_token", "git push -" + "f" * 5000 + '- "'),
+        )
+        for label, cmd in cases:
+            with self.subTest(case=label):
+                start = time.perf_counter()
+                result = guard.find_violation(bash(cmd))
+                elapsed_ms = (time.perf_counter() - start) * 1000
+                self.assertIsNone(result)
+                self.assertLess(elapsed_ms, 100.0, f"{label} took {elapsed_ms:.2f} ms")
 
     def run_guard(self, *args, stdin=""):
         return subprocess.run([sys.executable, str(GUARD), *args], input=stdin, capture_output=True,
