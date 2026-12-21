@@ -25,13 +25,16 @@ MAX_STOP_FAILURES = 3  # depois disso deixa encerrar, para não prender o agente
 
 ENV_NAME = re.compile(r"^\.env(\.(?!example$|sample$|template$)[\w.-]+)?$")
 READER_COMMANDS = {
-    "cat", "type", "less", "more", "head", "tail", "bat", "nl", "grep", "rg",
+    ".", "cat", "type", "less", "more", "head", "tail", "bat", "nl", "grep", "rg",
     "sed", "awk", "source", "strings", "xxd", "od", "base64", "cp", "scp",
     "curl", "get-content", "gc", "select-string",
 }
-READERS = "(" + "|".join(sorted(READER_COMMANDS)) + ")"
+READERS = "(" + "|".join(sorted(READER_COMMANDS - {"."})) + ")"
 FALLBACK_SEGMENT_SPLIT = re.compile(r"[|;&\n]")
 FALLBACK_READER = re.compile(READERS + r"\b", re.IGNORECASE)
+FALLBACK_DOT_SOURCE = re.compile(r"(?:^|[\s({`])\.(?=\s)")
+FALLBACK_INPUT_REDIR = re.compile(r"(?<![<>&])<(?:>|(?![<&]))")
+FALLBACK_ENV_TRIGGERS = (FALLBACK_READER, FALLBACK_DOT_SOURCE, FALLBACK_INPUT_REDIR)
 FALLBACK_ENV_TARGET = re.compile(
     r"(?<![\w.-])\.env(?:\.(?!example(?![\w.-])|sample(?![\w.-])|template(?![\w.-]))[\w.-]+)?(?![\w.-])",
     re.IGNORECASE,
@@ -379,6 +382,8 @@ def split_shell_commands(command: str, _depth: int = 0) -> list[list[str]]:
 
 
 def _command_name(raw: str) -> str:
+    if raw == ".":
+        return "."
     name = Path(raw.replace("\\", "/")).name.lower()
     return name.removesuffix(".exe")
 
@@ -592,9 +597,10 @@ def _extract_nested_shell_command(tokens: list[str]) -> str | None:
 def _check_command_fallback(command: str) -> str | None:
     segments = FALLBACK_SEGMENT_SPLIT.split(command)
     for seg in segments:
-        m_reader = FALLBACK_READER.search(seg)
-        if m_reader and FALLBACK_ENV_TARGET.search(seg, m_reader.end()):
-            return "comando lê um arquivo .env: segredos não entram no contexto do agente"
+        for trigger_re in FALLBACK_ENV_TRIGGERS:
+            m_trigger = trigger_re.search(seg)
+            if m_trigger and FALLBACK_ENV_TARGET.search(seg, m_trigger.end()):
+                return "comando lê um arquivo .env: segredos não entram no contexto do agente"
     git_segments = [
         (seg, m_git.end())
         for seg in segments

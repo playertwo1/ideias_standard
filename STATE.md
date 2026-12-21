@@ -1,6 +1,6 @@
 # STATE — ponto de retomada
 
-**Atualizado:** 2026-12-20 · **Marco ativo:** v1.1 — Piloto · **Estado:** READY
+**Atualizado:** 2026-12-21 · **Marco ativo:** v1.1 — Piloto · **Estado:** READY
 
 ## O que funciona hoje (confirmado no código)
 - `template/` com documentos, 4 skills (`.agents/skills/` + espelho `.claude/skills/`), hook `.agents/ideias/guard.py` ligado em Claude, Codex e Antigravity, e pontes (`CLAUDE.md`, `.gemini/settings.json`).
@@ -9,6 +9,7 @@
 - CI em Ubuntu e Windows, Python 3.11–3.13, com gates de `ruff`, `mypy`, `unittest` e `check.py --strict`.
 
 ## Última atividade
+- 2026-12-21: `template/.agents/ideias/guard.py` passou a bloquear o builtin POSIX `.` em `_command_name`/`READER_COMMANDS` (excluindo `"."` de `READERS`) e adicionou detecção linear de dot-source (`FALLBACK_DOT_SOURCE`) e redirecionamentos de entrada `<`/`<>` (`FALLBACK_INPUT_REDIR`) em `_check_command_fallback`, com regressões e testes de tempo em `tests/test_guard.py`.
 - 2026-12-19: `template/.agents/ideias/guard.py` teve as regexes de fallback com curingas (`ENV_IN_COMMAND` e `DANGEROUS`) substituídas por divisão em segmentos (`[|;&\n]`) e casamento linear por token em `_check_command_fallback`, eliminando backtracking superlinear O(N^2)/O(N^3) com novos testes de paridade, precedência e tempo em `tests/test_guard.py`.
 - 2026-12-19: `template/.agents/ideias/guard.py` migrado para parser estruturado de segmentos (`ShellSegment` com `argv` e `input_redirs` separados), fechando bypasses de redirecionamento compacto/inicial, opções POSIX `-c` (como `--`, `-e`, `-x`, `-o`) e `env -S`/`--split-string`, com regressões em `tests/test_guard.py`.
 - 2026-12-18: `template/.agents/ideias/guard.py` evoluído para parser recursivo de segmentos shell (subshells `(...)`, grupos `{ ... }`, substituições `$(...)` e crases com limite de profundidade e fail-closed, remoção iterativa de palavras-chave/wrappers, shells aninhados e normalização de prefixos de caminho em leitores), com cobertura em `tests/test_guard.py`.
@@ -20,7 +21,7 @@
 - 2026-12-17: `template/.agents/ideias/guard.py` atualizado com tokenização shell e parsing de subcomandos/flags do `git`, além de novos testes em `tests/test_guard.py`.
 - v1.6.0 (2026-12-18): endurecimento do guard (parser de segmentos de shell, validação de config e flags), adaptação de template por modo, diagnósticos por linha no checker e gates Ruff/Mypy no CI; ver CHANGELOG.
 - v1.5.0 (2026-12-08): alinhamento com Claude Code, Codex e Antigravity/Gemini; decisões em `docs/questionario/2026-12-08-v1-5-alinhamento.md`.
-- Testes: `python -m unittest discover -s tests -v` → PASS (62); `check.py` em `examples/command --strict`, `template --template --strict` e `. --strict` → PASS.
+- Testes: `python -m unittest discover -s tests -v` → PASS (63); `check.py` em `examples/command --strict`, `template --template --strict` e `. --strict` → PASS.
 - Hooks: lógica testada por unidade (bloqueios e hook de fim). Disparo real dentro de Claude Code, Codex e Antigravity → NOT_RUN.
 
 ## Próxima ação
