@@ -9,6 +9,7 @@ Uso:
 Bloqueia: leitura de .env* (exceto .env.example/.sample/.template), git push --force/-f,
 git reset --hard e git clean -f. Só biblioteca padrão.
 """
+
 import hashlib
 import io
 import json
@@ -25,9 +26,30 @@ MAX_STOP_FAILURES = 3  # depois disso deixa encerrar, para não prender o agente
 
 ENV_NAME = re.compile(r"^\.env(\.(?!example$|sample$|template$)[\w.-]+)?$")
 READER_COMMANDS = {
-    ".", "cat", "type", "less", "more", "head", "tail", "bat", "nl", "grep", "rg",
-    "sed", "awk", "source", "strings", "xxd", "od", "base64", "cp", "scp",
-    "curl", "get-content", "gc", "select-string",
+    ".",
+    "cat",
+    "type",
+    "less",
+    "more",
+    "head",
+    "tail",
+    "bat",
+    "nl",
+    "grep",
+    "rg",
+    "sed",
+    "awk",
+    "source",
+    "strings",
+    "xxd",
+    "od",
+    "base64",
+    "cp",
+    "scp",
+    "curl",
+    "get-content",
+    "gc",
+    "select-string",
 }
 READERS = "(" + "|".join(sorted(READER_COMMANDS - {"."})) + ")"
 FALLBACK_SEGMENT_SPLIT = re.compile(r"[|;&\n]")
@@ -43,7 +65,9 @@ FALLBACK_GIT = re.compile(r"\bgit\b")
 FALLBACK_DANGEROUS_GIT = [
     (
         re.compile(r"\bpush\b"),
-        re.compile(r"\s--force(?:-with-lease(?:=[^\s;|&\"']*)?)?(?![\w-])|\s-[a-eg-zA-Z]*f[a-zA-Z]*(?![\w-])"),
+        re.compile(
+            r"\s--force(?:-with-lease(?:=[^\s;|&\"']*)?)?(?![\w-])|\s-[a-eg-zA-Z]*f[a-zA-Z]*(?![\w-])"
+        ),
         "force push reescreve o histórico remoto",
     ),
     (
@@ -58,7 +82,13 @@ FALLBACK_DANGEROUS_GIT = [
     ),
 ]
 GIT_GLOBAL_OPTS_WITH_VALUE = {
-    "-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env",
+    "-C",
+    "-c",
+    "--git-dir",
+    "--work-tree",
+    "--namespace",
+    "--super-prefix",
+    "--config-env",
 }
 ENV_ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 REDIR_PREFIX = re.compile(r"^\d*<")
@@ -68,11 +98,41 @@ MAX_PARSE_DEPTH = 8
 SHELL_KEYWORDS = {"if", "then", "elif", "else", "do", "while", "until", "!", "{"}
 WRAPPER_OPTS_WITH_VALUE = {
     "sudo": {
-        "-u", "--user", "-g", "--group", "-h", "--host", "-p", "--prompt",
-        "-r", "--role", "-t", "--type", "-C", "--close-from", "-D", "--chdir",
-        "-R", "--chroot", "-T", "--command-timeout", "-U", "--other-user",
+        "-u",
+        "--user",
+        "-g",
+        "--group",
+        "-h",
+        "--host",
+        "-p",
+        "--prompt",
+        "-r",
+        "--role",
+        "-t",
+        "--type",
+        "-C",
+        "--close-from",
+        "-D",
+        "--chdir",
+        "-R",
+        "--chroot",
+        "-T",
+        "--command-timeout",
+        "-U",
+        "--other-user",
     },
-    "env": {"-u", "--unset", "-C", "--chdir", "-P", "-S", "--split-string", "--block-signal", "--default-signal", "--ignore-signal"},
+    "env": {
+        "-u",
+        "--unset",
+        "-C",
+        "--chdir",
+        "-P",
+        "-S",
+        "--split-string",
+        "--block-signal",
+        "--default-signal",
+        "--ignore-signal",
+    },
     "command": set(),
     "time": {"-f", "--format", "-o", "--output"},
     "builtin": set(),
@@ -95,7 +155,9 @@ class ShellSegment:
     input_redirs: list[str] = field(default_factory=list)
 
 
-def _scan_backtick_substitution(command: str, start: int, in_double_quote: bool) -> tuple[str, int]:
+def _scan_backtick_substitution(
+    command: str, start: int, in_double_quote: bool
+) -> tuple[str, int]:
     """Extrai o conteúdo de uma substituição por crase `...`, retornando (conteúdo, próximo índice)."""
     i = start + 1
     n = len(command)
@@ -115,7 +177,9 @@ def _scan_backtick_substitution(command: str, start: int, in_double_quote: bool)
     raise ValueError("unbalanced backtick substitution")
 
 
-def _scan_dollar_substitution(command: str, start: int, _depth: int = 0) -> tuple[str, int]:
+def _scan_dollar_substitution(
+    command: str, start: int, _depth: int = 0
+) -> tuple[str, int]:
     """Extrai o conteúdo de uma substituição $(...), respeitando aspas e aninhamento."""
     if _depth > MAX_PARSE_DEPTH:
         raise ValueError("max recursion depth exceeded")
@@ -170,7 +234,7 @@ def _scan_dollar_substitution(command: str, start: int, _depth: int = 0) -> tupl
         elif ch == ")":
             depth -= 1
             if depth == 0:
-                return command[start + 2:i], i + 1
+                return command[start + 2 : i], i + 1
             at_word_start = True
             i += 1
         elif ch in (" ", "\t", "\n", "\r", ";", "|", "&"):
@@ -298,11 +362,22 @@ def parse_shell_segments(command: str, _depth: int = 0) -> list[ShellSegment]:
             flush_segment()
             paren_depth -= 1
             i += 1
-        elif ch == "{" and not in_token and (i + 1 == n or command[i + 1] in (" ", "\t", "\n", "\r", ";")):
+        elif (
+            ch == "{"
+            and not in_token
+            and (i + 1 == n or command[i + 1] in (" ", "\t", "\n", "\r", ";"))
+        ):
             flush_segment()
             brace_depth += 1
             i += 1
-        elif ch == "}" and not in_token and (i + 1 == n or command[i + 1] in (" ", "\t", "\n", "\r", ";", "|", "&", ")")):
+        elif (
+            ch == "}"
+            and not in_token
+            and (
+                i + 1 == n
+                or command[i + 1] in (" ", "\t", "\n", "\r", ";", "|", "&", ")")
+            )
+        ):
             if brace_depth == 0:
                 raise ValueError("unbalanced brace")
             flush_segment()
@@ -315,7 +390,12 @@ def parse_shell_segments(command: str, _depth: int = 0) -> list[ShellSegment]:
             i += 1
         elif ch in ("<", ">"):
             fd = ""
-            if in_token and not token_quoted and token and all(c.isdigit() for c in token):
+            if (
+                in_token
+                and not token_quoted
+                and token
+                and all(c.isdigit() for c in token)
+            ):
                 fd = "".join(token)
                 token.clear()
                 in_token = False
@@ -323,18 +403,18 @@ def parse_shell_segments(command: str, _depth: int = 0) -> list[ShellSegment]:
             else:
                 flush_token()
             if ch == "<":
-                if command[i:i + 3] in ("<<<", "<<-"):
-                    op = command[i:i + 3]
+                if command[i : i + 3] in ("<<<", "<<-"):
+                    op = command[i : i + 3]
                     i += 3
-                elif command[i:i + 2] in ("<>", "<&", "<<"):
-                    op = command[i:i + 2]
+                elif command[i : i + 2] in ("<>", "<&", "<<"):
+                    op = command[i : i + 2]
                     i += 2
                 else:
                     op = "<"
                     i += 1
             else:
-                if command[i:i + 2] in (">>", ">&", ">|"):
-                    op = command[i:i + 2]
+                if command[i : i + 2] in (">>", ">&", ">|"):
+                    op = command[i : i + 2]
                     i += 2
                 else:
                     op = ">"
@@ -343,7 +423,7 @@ def parse_shell_segments(command: str, _depth: int = 0) -> list[ShellSegment]:
         elif ch == "&":
             if i + 1 < n and command[i + 1] == ">":
                 flush_token()
-                if command[i:i + 3] == "&>>":
+                if command[i : i + 3] == "&>>":
                     raw_tokens.append((True, "&>>"))
                     i += 3
                 else:
@@ -354,7 +434,29 @@ def parse_shell_segments(command: str, _depth: int = 0) -> list[ShellSegment]:
                 if i + 1 < n and command[i + 1] == "&":
                     i += 1
                 i += 1
-        elif ch == "\\" and i + 1 < n and command[i + 1] in (" ", "\t", '"', "'", ";", "|", "&", "\n", "(", ")", "{", "}", "$", "`", "<", ">"):
+        elif (
+            ch == "\\"
+            and i + 1 < n
+            and command[i + 1]
+            in (
+                " ",
+                "\t",
+                '"',
+                "'",
+                ";",
+                "|",
+                "&",
+                "\n",
+                "(",
+                ")",
+                "{",
+                "}",
+                "$",
+                "`",
+                "<",
+                ">",
+            )
+        ):
             i += 1
             token.append(command[i])
             in_token = True
@@ -389,7 +491,12 @@ def _command_name(raw: str) -> str:
 
 
 def _has_short_flag(arg: str, flag: str) -> bool:
-    return arg.startswith("-") and not arg.startswith("--") and len(arg) > 1 and flag in arg[1:]
+    return (
+        arg.startswith("-")
+        and not arg.startswith("--")
+        and len(arg) > 1
+        and flag in arg[1:]
+    )
 
 
 def _normalize_reader_arg(arg: str) -> str:
@@ -407,7 +514,9 @@ def _is_secret_env_path(arg: str) -> bool:
 def _check_input_redirs(input_redirs: list[str]) -> str | None:
     for target in input_redirs:
         if _is_secret_env_path(target):
-            return "comando lê um arquivo .env: segredos não entram no contexto do agente"
+            return (
+                "comando lê um arquivo .env: segredos não entram no contexto do agente"
+            )
     return None
 
 
@@ -425,7 +534,9 @@ def _check_reader_segment(tokens: list[str]) -> str | None:
                     return "comando lê um arquivo .env: segredos não entram no contexto do agente"
                 continue
         if _is_secret_env_path(arg):
-            return "comando lê um arquivo .env: segredos não entram no contexto do agente"
+            return (
+                "comando lê um arquivo .env: segredos não entram no contexto do agente"
+            )
     return None
 
 
@@ -459,7 +570,12 @@ def _check_git_segment(tokens: list[str]) -> str | None:
 
     if subcmd == "push":
         for arg in args:
-            if arg == "--force" or arg == "--force-with-lease" or arg.startswith("--force-with-lease=") or _has_short_flag(arg, "f"):
+            if (
+                arg == "--force"
+                or arg == "--force-with-lease"
+                or arg.startswith("--force-with-lease=")
+                or _has_short_flag(arg, "f")
+            ):
                 return "force push reescreve o histórico remoto; exige aprovação humana (AGENTS.md, regra 3). A pessoa roda o comando, se quiser"
     elif subcmd == "reset":
         if "--hard" in args:
@@ -485,7 +601,7 @@ def _extract_env_split_string(tokens: list[str], idx: int) -> tuple[str | None, 
                 return None, idx
             if flag == "S":
                 if pos + 1 < len(opt):
-                    return opt[pos + 1:], idx + 1
+                    return opt[pos + 1 :], idx + 1
                 return (tokens[idx + 1] if idx + 1 < len(tokens) else ""), idx + 2
     return None, idx
 
@@ -574,7 +690,7 @@ def _extract_nested_shell_command(tokens: list[str]) -> str | None:
             if tok in ("/c", "/k"):
                 if idx + 1 >= n:
                     return None
-                return tokens[idx + 1] if idx + 2 == n else " ".join(tokens[idx + 1:])
+                return tokens[idx + 1] if idx + 2 == n else " ".join(tokens[idx + 1 :])
             if tok.startswith("/"):
                 idx += 1
                 continue
@@ -588,7 +704,7 @@ def _extract_nested_shell_command(tokens: list[str]) -> str | None:
             if tok.lower() in ("-command", "-c"):
                 if idx + 1 >= n:
                     return None
-                return tokens[idx + 1] if idx + 2 == n else " ".join(tokens[idx + 1:])
+                return tokens[idx + 1] if idx + 2 == n else " ".join(tokens[idx + 1 :])
             idx += 1
         return None
     return None
@@ -659,7 +775,14 @@ def collect(node, commands, paths, key=""):
 
 
 def tool_args(event: dict):
-    for key in ("tool_input", "toolInput", "toolCall", "tool_call", "input", "arguments"):
+    for key in (
+        "tool_input",
+        "toolInput",
+        "toolCall",
+        "tool_call",
+        "input",
+        "arguments",
+    ):
         if key in event:
             return event[key]
     return event
@@ -716,13 +839,29 @@ def load_verify() -> str:
 
 
 def run_verify(verify: str) -> subprocess.CompletedProcess:
-    return subprocess.run(verify, shell=True, cwd=ROOT, capture_output=True, text=True,
-                          encoding="utf-8", errors="replace", timeout=900, check=False)
+    return subprocess.run(
+        verify,
+        shell=True,
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=900,
+        check=False,
+    )
 
 
 def has_changes() -> bool:
     try:
-        out = subprocess.run(["git", "status", "--porcelain"], cwd=ROOT, capture_output=True, text=True, timeout=30, check=False)
+        out = subprocess.run(
+            ["git", "status", "--porcelain"],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
     except (OSError, subprocess.TimeoutExpired):
         return False
     return out.returncode == 0 and bool(out.stdout.strip())
@@ -745,25 +884,41 @@ def stop(agent: str, event: dict) -> int:
     if not config_error and not verify:
         return 0
     counter = failure_counter()
-    failures = int(counter.read_text()) if counter.is_file() and counter.read_text().strip().isdigit() else 0
+    failures = (
+        int(counter.read_text())
+        if counter.is_file() and counter.read_text().strip().isdigit()
+        else 0
+    )
     if event.get("stop_hook_active") or failures >= MAX_STOP_FAILURES:
         counter.unlink(missing_ok=True)
-        print("ideias guard: verificação continua falhando; registre o bloqueio em STATE.md como FAIL.", file=sys.stderr)
+        print(
+            "ideias guard: verificação continua falhando; registre o bloqueio em STATE.md como FAIL.",
+            file=sys.stderr,
+        )
         return 0
     if config_error:
         counter.write_text(str(failures + 1))
-        return block(agent, f"{config_error}. Corrija antes de encerrar ou registre FAIL no STATE.md.")
+        return block(
+            agent,
+            f"{config_error}. Corrija antes de encerrar ou registre FAIL no STATE.md.",
+        )
     try:
         result = run_verify(verify)
     except subprocess.TimeoutExpired:
-        print(f"ideias guard: `{verify}` passou de 15 min; registre NOT_RUN no STATE.md.", file=sys.stderr)
+        print(
+            f"ideias guard: `{verify}` passou de 15 min; registre NOT_RUN no STATE.md.",
+            file=sys.stderr,
+        )
         return 0
     if result.returncode == 0:
         counter.unlink(missing_ok=True)
         return 0
     counter.write_text(str(failures + 1))
     tail = "\n".join((result.stdout + result.stderr).strip().splitlines()[-30:])
-    return block(agent, f"`{verify}` falhou (código {result.returncode}). Corrija antes de encerrar ou registre FAIL no STATE.md.\n{tail}")
+    return block(
+        agent,
+        f"`{verify}` falhou (código {result.returncode}). Corrija antes de encerrar ou registre FAIL no STATE.md.\n{tail}",
+    )
 
 
 def main(argv: list[str]) -> int:
@@ -772,7 +927,10 @@ def main(argv: list[str]) -> int:
     if isinstance(sys.stderr, io.TextIOWrapper):
         sys.stderr.reconfigure(encoding="utf-8", errors="replace")
     mode = argv[0] if argv else ""
-    if mode in ("-h", "--help") or (mode in ("pre", "stop", "verify") and any(arg in ("-h", "--help") for arg in argv[1:])):
+    if mode in ("-h", "--help") or (
+        mode in ("pre", "stop", "verify")
+        and any(arg in ("-h", "--help") for arg in argv[1:])
+    ):
         print(__doc__.strip())
         return 0
     agent = argv[1] if len(argv) > 1 else "claude"
@@ -783,7 +941,7 @@ def main(argv: list[str]) -> int:
             print(f"erro: {err}", file=sys.stderr)
             return 1
         if not verify:
-            print("NOT_RUN: defina \"verify\" em .agents/ideias.json")
+            print('NOT_RUN: defina "verify" em .agents/ideias.json')
             return 1
         print(f"$ {verify}", flush=True)
         return subprocess.run(verify, shell=True, cwd=ROOT, check=False).returncode

@@ -1,0 +1,30 @@
+repos:
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.17.6
+    hooks:
+      - id: ruff-check
+      - id: ruff-format
+  - repo: local
+    hooks:
+      - id: mypy
+        name: mypy
+        entry: mypy . template/.agents/ideias/guard.py
+        language: python
+        additional_dependencies: [mypy]
+        files: (\.py$|pyproject\.toml$)
+        pass_filenames: false
+      - id: check-examples
+        name: check.py (examples/command)
+        entry: python scripts/check.py examples/command --strict
+        language: python
+        pass_filenames: false
+      - id: check-template
+        name: check.py (template)
+        entry: python scripts/check.py template --template --strict
+        language: python
+        pass_filenames: false
+      - id: check-repo
+        name: check.py (repo)
+        entry: python scripts/check.py . --strict
+        language: python
+        pass_filenames: false

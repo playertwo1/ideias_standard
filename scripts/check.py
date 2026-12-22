@@ -5,6 +5,7 @@ Uso: python check.py <projeto> [--template] [--strict] [--json]
 Saída: 0 OK, 1 falhou (ou aviso com --strict), 2 erro de uso.
 Não substitui testes, lint ou build do projeto.
 """
+
 import argparse
 import fnmatch
 import json
@@ -15,14 +16,33 @@ import sys
 from pathlib import Path
 
 # Cada item aceita nomes alternativos: projetos podem divergir (ex.: PRODUCT.md exigido por ferramenta de design).
-CORE = [("README.md",), ("AGENTS.md",), ("PROJECT.md", "PRODUCT.md"), ("ROADMAP.md",), ("STATE.md",)]
+CORE = [
+    ("README.md",),
+    ("AGENTS.md",),
+    ("PROJECT.md", "PRODUCT.md"),
+    ("ROADMAP.md",),
+    ("STATE.md",),
+]
 OPTIONAL = ["DESIGN.md"]  # conferido só se existir (projeto sem interface não tem)
 PLACEHOLDER = re.compile(r"\{\{[^{}\n]*\}\}")
-NEXT_ACTION = re.compile(r"^#+\s*(pr[oó]xima a[cç][aã]o|next action)", re.IGNORECASE | re.MULTILINE)
+NEXT_ACTION = re.compile(
+    r"^#+\s*(pr[oó]xima a[cç][aã]o|next action)", re.IGNORECASE | re.MULTILINE
+)
 UPDATED = re.compile(r"\*\*Atualizado:\*\*\s*(\d{4}-\d{2}-\d{2})")
 LINK = re.compile(r"(?<!!)\[[^\]\n]*\]\(([^)\s]+)\)")
-AGENTS_MAX_LINES = 120  # contexto permanente demais reduz acerto e encarece (docs/PESQUISA.md)
-SKIP_DIRS = {".git", "node_modules", ".venv", "venv", "dist", "build", "__pycache__", "arquivo"}
+AGENTS_MAX_LINES = (
+    120  # contexto permanente demais reduz acerto e encarece (docs/PESQUISA.md)
+)
+SKIP_DIRS = {
+    ".git",
+    "node_modules",
+    ".venv",
+    "venv",
+    "dist",
+    "build",
+    "__pycache__",
+    "arquivo",
+}
 SKILL_NAME = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 SKILL_MIRRORS = (".agents/skills", ".claude/skills")  # Codex/Antigravity e Claude Code
 HOOK_CONFIGS = (".claude/settings.json", ".codex/hooks.json", ".agents/hooks.json")
@@ -72,7 +92,11 @@ def broken_links(
             continue
         text = re.sub(r"```.*?```", "", raw, flags=re.DOTALL)
         for target in LINK.findall(text):
-            if re.match(r"^[a-z][a-z0-9+.-]*:", target, re.IGNORECASE) or target.startswith("#") or "{{" in target:
+            if (
+                re.match(r"^[a-z][a-z0-9+.-]*:", target, re.IGNORECASE)
+                or target.startswith("#")
+                or "{{" in target
+            ):
                 continue
             path = target.split("#", 1)[0]
             if path and not (md.parent / path).exists():
@@ -92,7 +116,9 @@ def frontmatter(text: str) -> dict:
     return fields
 
 
-def check_skills(root: Path, seen_errors: set[str] | None = None) -> list[tuple[str, str]]:
+def check_skills(
+    root: Path, seen_errors: set[str] | None = None
+) -> list[tuple[str, str]]:
     found = []
     trees = {m: root / m for m in SKILL_MIRRORS if (root / m).is_dir()}
     for mirror, tree in trees.items():
@@ -106,35 +132,82 @@ def check_skills(root: Path, seen_errors: set[str] | None = None) -> list[tuple[
             if raw is None:
                 continue
             fm = frontmatter(raw)
-            if fm.get("name") != skill.name or not SKILL_NAME.match(skill.name) or len(skill.name) > 64:
-                found.append(("FAIL", f"{where}/SKILL.md: 'name' deve ser igual à pasta (a-z, 0-9, hífen; até 64)"))
+            if (
+                fm.get("name") != skill.name
+                or not SKILL_NAME.match(skill.name)
+                or len(skill.name) > 64
+            ):
+                found.append(
+                    (
+                        "FAIL",
+                        f"{where}/SKILL.md: 'name' deve ser igual à pasta (a-z, 0-9, hífen; até 64)",
+                    )
+                )
             elif not 1 <= len(fm.get("description", "")) <= 1024:
-                found.append(("FAIL", f"{where}/SKILL.md: 'description' de 1 a 1024 caracteres é obrigatória"))
+                found.append(
+                    (
+                        "FAIL",
+                        f"{where}/SKILL.md: 'description' de 1 a 1024 caracteres é obrigatória",
+                    )
+                )
     if len(trees) == 1 and ".agents/skills" in trees:
-        found.append(("WARN", ".claude/skills/: ausente; o Claude Code só enxerga skills lá (copie .agents/skills/)"))
+        found.append(
+            (
+                "WARN",
+                ".claude/skills/: ausente; o Claude Code só enxerga skills lá (copie .agents/skills/)",
+            )
+        )
     if len(trees) == 2:
         a, c = trees[".agents/skills"], trees[".claude/skills"]
+
         def files(t: Path) -> set[str]:
-            return {p.relative_to(t).as_posix() for p in t.rglob("*") if p.is_file() and "__pycache__" not in p.parts}
+            return {
+                p.relative_to(t).as_posix()
+                for p in t.rglob("*")
+                if p.is_file() and "__pycache__" not in p.parts
+            }
+
         for rel in sorted(files(a) | files(c)):
             pa, pc = a / rel, c / rel
             if not (pa.is_file() and pc.is_file()):
-                found.append(("FAIL", f"skills divergentes: .agents/skills/{rel} ≠ .claude/skills/{rel} (a fonte é .agents/skills/)"))
+                found.append(
+                    (
+                        "FAIL",
+                        f"skills divergentes: .agents/skills/{rel} ≠ .claude/skills/{rel} (a fonte é .agents/skills/)",
+                    )
+                )
                 continue
             try:
                 same = pa.read_bytes() == pc.read_bytes()
             except OSError as err:
                 detail = err.strerror or str(err)
-                found.append(("FAIL", f".agents/skills/{rel}: erro ao comparar espelho de skills ({detail}); verifique permissões"))
+                found.append(
+                    (
+                        "FAIL",
+                        f".agents/skills/{rel}: erro ao comparar espelho de skills ({detail}); verifique permissões",
+                    )
+                )
                 continue
             if not same:
-                found.append(("FAIL", f"skills divergentes: .agents/skills/{rel} ≠ .claude/skills/{rel} (a fonte é .agents/skills/)"))
+                found.append(
+                    (
+                        "FAIL",
+                        f"skills divergentes: .agents/skills/{rel} ≠ .claude/skills/{rel} (a fonte é .agents/skills/)",
+                    )
+                )
     return found
 
 
 def git(root: Path, *args: str) -> str | None:
     try:
-        out = subprocess.run(["git", *args], cwd=root, capture_output=True, text=True, timeout=10, check=False)
+        out = subprocess.run(
+            ["git", *args],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
     except (OSError, subprocess.TimeoutExpired):
         return None
     return out.stdout.strip() if out.returncode == 0 and out.stdout.strip() else None
@@ -164,44 +237,85 @@ def check(root: Path, template: bool = False) -> list[tuple[str, str]]:
             text = read_utf8(root / name, root, found, seen_errors)
             if text is None:
                 continue
-            hits = [idx for idx, line in enumerate(text.splitlines(), start=1) if PLACEHOLDER.search(line)]
+            hits = [
+                idx
+                for idx, line in enumerate(text.splitlines(), start=1)
+                if PLACEHOLDER.search(line)
+            ]
             if hits:
                 label = "linha" if len(hits) == 1 else "linhas"
                 line_list = ", ".join(str(idx) for idx in hits)
-                found.append(("FAIL", f"{name}: {len(hits)} linha(s) com {{{{placeholder}}}} não preenchido ({label}: {line_list})"))
+                found.append(
+                    (
+                        "FAIL",
+                        f"{name}: {len(hits)} linha(s) com {{{{placeholder}}}} não preenchido ({label}: {line_list})",
+                    )
+                )
     state = root / "STATE.md"
     if state.is_file():
         text = read_utf8(state, root, found, seen_errors)
         if text is not None:
             m = NEXT_ACTION.search(text)
-            rest = text[m.end():].split("\n#", 1)[0] if m else ""
-            if not m or not any(line.strip().lstrip("-* ").strip() for line in rest.splitlines()[1:]):
-                found.append(("FAIL", "STATE.md: falta a seção 'Próxima ação' preenchida"))
+            rest = text[m.end() :].split("\n#", 1)[0] if m else ""
+            if not m or not any(
+                line.strip().lstrip("-* ").strip() for line in rest.splitlines()[1:]
+            ):
+                found.append(
+                    ("FAIL", "STATE.md: falta a seção 'Próxima ação' preenchida")
+                )
             updated = UPDATED.search(text)
             committed = None if template else last_commit_date(root)
             if updated and committed and updated.group(1) < committed:
-                found.append(("WARN", f"STATE.md: atualizado em {updated.group(1)}, último commit em {committed}; confira se ainda é o estado atual"))
+                found.append(
+                    (
+                        "WARN",
+                        f"STATE.md: atualizado em {updated.group(1)}, último commit em {committed}; confira se ainda é o estado atual",
+                    )
+                )
     agents = root / "AGENTS.md"
     if agents.is_file():
         text = read_utf8(agents, root, found, seen_errors)
         if text is not None and len(text.splitlines()) > AGENTS_MAX_LINES:
-            found.append(("WARN", f"AGENTS.md: mais de {AGENTS_MAX_LINES} linhas; mova procedimentos para skills"))
+            found.append(
+                (
+                    "WARN",
+                    f"AGENTS.md: mais de {AGENTS_MAX_LINES} linhas; mova procedimentos para skills",
+                )
+            )
     claude = root / "CLAUDE.md"
     if claude.is_file():
         text = read_utf8(claude, root, found, seen_errors)
         if text is not None:
-            lines = [line.strip() for line in text.splitlines() if line.strip() and not line.startswith("<!--")]
+            lines = [
+                line.strip()
+                for line in text.splitlines()
+                if line.strip() and not line.startswith("<!--")
+            ]
             if "@AGENTS.md" not in lines:
-                found.append(("WARN", "CLAUDE.md: deveria só importar @AGENTS.md, sem duplicar regras"))
+                found.append(
+                    (
+                        "WARN",
+                        "CLAUDE.md: deveria só importar @AGENTS.md, sem duplicar regras",
+                    )
+                )
             elif len(lines) > 1:
-                found.append(("WARN", "CLAUDE.md: além de @AGENTS.md há regras próprias; mova-as para AGENTS.md"))
+                found.append(
+                    (
+                        "WARN",
+                        "CLAUDE.md: além de @AGENTS.md há regras próprias; mova-as para AGENTS.md",
+                    )
+                )
     gitignore = root / ".gitignore"
     if not gitignore.is_file():
-        found.append(("WARN", ".gitignore: não ignora .env (risco de versionar segredo)"))
+        found.append(
+            ("WARN", ".gitignore: não ignora .env (risco de versionar segredo)")
+        )
     else:
         text = read_utf8(gitignore, root, found, seen_errors)
         if text is not None and ".env" not in text:
-            found.append(("WARN", ".gitignore: não ignora .env (risco de versionar segredo)"))
+            found.append(
+                ("WARN", ".gitignore: não ignora .env (risco de versionar segredo)")
+            )
     config = root / ".agents" / "ideias.json"
     if config.is_file():
         raw = read_utf8(config, root, found, seen_errors)
@@ -212,18 +326,37 @@ def check(root: Path, template: bool = False) -> list[tuple[str, str]]:
                 found.append(("FAIL", f".agents/ideias.json: JSON inválido ({err})"))
             else:
                 if not isinstance(data, dict):
-                    found.append(("FAIL", ".agents/ideias.json: JSON deve ser um objeto ({...})"))
+                    found.append(
+                        ("FAIL", ".agents/ideias.json: JSON deve ser um objeto ({...})")
+                    )
                 else:
                     verify = data.get("verify", "")
                     if not isinstance(verify, str):
-                        found.append(("FAIL", '.agents/ideias.json: campo "verify" deve ser uma string'))
+                        found.append(
+                            (
+                                "FAIL",
+                                '.agents/ideias.json: campo "verify" deve ser uma string',
+                            )
+                        )
                     elif not template and not verify.strip():
                         if any((root / rel).is_file() for rel in HOOK_CONFIGS):
-                            found.append(("WARN", ".agents/ideias.json: 'verify' vazio; o hook de fim não roda a verificação"))
+                            found.append(
+                                (
+                                    "WARN",
+                                    ".agents/ideias.json: 'verify' vazio; o hook de fim não roda a verificação",
+                                )
+                            )
                         else:
-                            found.append(("WARN", ".agents/ideias.json: 'verify' vazio; `python .agents/ideias/guard.py verify` não tem comando configurado"))
+                            found.append(
+                                (
+                                    "WARN",
+                                    ".agents/ideias.json: 'verify' vazio; `python .agents/ideias/guard.py verify` não tem comando configurado",
+                                )
+                            )
     found += check_skills(root, seen_errors)
-    found += [("FAIL", f"link quebrado: {b}") for b in broken_links(root, found, seen_errors)]
+    found += [
+        ("FAIL", f"link quebrado: {b}") for b in broken_links(root, found, seen_errors)
+    ]
     return found
 
 
@@ -237,10 +370,25 @@ def main(argv: list[str]) -> int:
         prog="check.py",
         allow_abbrev=False,
     )
-    parser.add_argument("projeto", type=Path, help="Caminho da pasta do projeto a verificar")
-    parser.add_argument("--template", action="store_true", help="Permite placeholders e verify vazio (modo template)")
-    parser.add_argument("--strict", action="store_true", help="Reprova também quando houver avisos (WARN)")
-    parser.add_argument("--json", action="store_true", dest="json_output", help="Emite resultado estruturado em JSON")
+    parser.add_argument(
+        "projeto", type=Path, help="Caminho da pasta do projeto a verificar"
+    )
+    parser.add_argument(
+        "--template",
+        action="store_true",
+        help="Permite placeholders e verify vazio (modo template)",
+    )
+    parser.add_argument(
+        "--strict",
+        action="store_true",
+        help="Reprova também quando houver avisos (WARN)",
+    )
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        dest="json_output",
+        help="Emite resultado estruturado em JSON",
+    )
     try:
         args = parser.parse_args(argv)
     except SystemExit as e:
@@ -254,8 +402,21 @@ def main(argv: list[str]) -> int:
     warns = len(found) - fails
     code = 1 if fails or (warns and args.strict) else 0
     if args.json_output:
-        print(json.dumps({"result": "FAIL" if code else "PASS", "root": str(root), "fails": fails, "warns": warns,
-                          "findings": [{"level": level, "message": msg} for level, msg in found]}, ensure_ascii=False, indent=2))
+        print(
+            json.dumps(
+                {
+                    "result": "FAIL" if code else "PASS",
+                    "root": str(root),
+                    "fails": fails,
+                    "warns": warns,
+                    "findings": [
+                        {"level": level, "message": msg} for level, msg in found
+                    ],
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
         return code
     for level, msg in found:
         print(f"{level} {msg}")

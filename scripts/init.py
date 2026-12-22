@@ -8,6 +8,7 @@ Execução remota direta (sem clonar; baixa a versão fixa do kit, não a main):
   curl -sSL https://raw.githubusercontent.com/playertwo1/ideias_standard/v1.6.0/scripts/init.py | python3 - meu-projeto
   irm https://raw.githubusercontent.com/playertwo1/ideias_standard/v1.6.0/scripts/init.py | python - meu-projeto
 """
+
 import argparse
 import io
 import json
@@ -28,11 +29,31 @@ GUARD_DEST = ".agents/ideias/guard.py"
 KIT_MANAGED = {CHECKER_DEST, GUARD_DEST}
 CONFIG = ".agents/ideias.json"
 # --minimal: documentos obrigatórios, pontes de contexto, checker e o executor do verify (sem skills nem hooks).
-MINIMAL = {"README.md", "AGENTS.md", "CLAUDE.md", "PROJECT.md", "ROADMAP.md", "STATE.md",
-           ".gitignore", ".editorconfig", ".gemini/settings.json", CHECKER_DEST, CONFIG, GUARD_DEST}
+MINIMAL = {
+    "README.md",
+    "AGENTS.md",
+    "CLAUDE.md",
+    "PROJECT.md",
+    "ROADMAP.md",
+    "STATE.md",
+    ".gitignore",
+    ".editorconfig",
+    ".gemini/settings.json",
+    CHECKER_DEST,
+    CONFIG,
+    GUARD_DEST,
+}
 HOOK_CONFIGS = {".claude/settings.json", ".codex/hooks.json", ".agents/hooks.json"}
 PLACEHOLDER = re.compile(r"\{\{[^{}\n]*\}\}")
-CHECKED_DOCS = ("PROJECT.md", "PRODUCT.md", "AGENTS.md", "STATE.md", "ROADMAP.md", "README.md", "DESIGN.md")
+CHECKED_DOCS = (
+    "PROJECT.md",
+    "PRODUCT.md",
+    "AGENTS.md",
+    "STATE.md",
+    "ROADMAP.md",
+    "README.md",
+    "DESIGN.md",
+)
 
 
 def find_local_repo() -> Path | None:
@@ -72,7 +93,7 @@ def remote_files():
             if member.endswith("/") or not wanted(member):
                 continue
             if member.startswith(top + "template/"):
-                yield member[len(top + "template/"):], zf.read(member)
+                yield member[len(top + "template/") :], zf.read(member)
             elif member == top + "scripts/check.py":
                 yield CHECKER_DEST, zf.read(member)
 
@@ -103,7 +124,9 @@ def adapt(rel: str, data: bytes, project_name: bytes, minimal: bool = False) -> 
                     "{{motivo/decisão}}".encode(),
                 )
     if rel in HOOK_CONFIGS and os.name == "nt":
-        data = data.replace(b'"python3 ', b'"python ')  # no Windows o interpretador é `python`
+        data = data.replace(
+            b'"python3 ', b'"python '
+        )  # no Windows o interpretador é `python`
     return data
 
 
@@ -173,16 +196,29 @@ def stamp_version(path: Path) -> None:
         )
     if data.get("kit_version") != KIT_VERSION:
         data["kit_version"] = KIT_VERSION
-        path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        path.write_text(
+            json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+        )
 
 
-def init_project(dest: Path, name: str | None = None, no_design: bool = False, force: bool = False,
-                 minimal: bool = False, updated: list[str] | None = None, with_design: bool = False) -> list[str]:
+def init_project(
+    dest: Path,
+    name: str | None = None,
+    no_design: bool = False,
+    force: bool = False,
+    minimal: bool = False,
+    updated: list[str] | None = None,
+    with_design: bool = False,
+) -> list[str]:
     """Cria os arquivos do template em dest. Nunca sobrescreve arquivos do projeto: devolve os que foram mantidos."""
     if dest.exists() and not dest.is_dir():
-        raise ValueError(f"destino existe e não é uma pasta: {dest}. Informe um caminho de pasta válido.")
+        raise ValueError(
+            f"destino existe e não é uma pasta: {dest}. Informe um caminho de pasta válido."
+        )
     if dest.exists() and any(dest.iterdir()) and not force:
-        raise ValueError(f"pasta de destino não está vazia: {dest}. Use --force para adicionar só os arquivos que faltam.")
+        raise ValueError(
+            f"pasta de destino não está vazia: {dest}. Use --force para adicionar só os arquivos que faltam."
+        )
 
     dest.mkdir(parents=True, exist_ok=True)
     project_name = (name or dest.resolve().name).encode("utf-8")
@@ -190,14 +226,18 @@ def init_project(dest: Path, name: str | None = None, no_design: bool = False, f
     repo = find_local_repo()
     kept = []
     for rel, data in local_files(repo) if repo else remote_files():
-        if (rel == "DESIGN.md" and not include_design) or (minimal and rel not in MINIMAL):
+        if (rel == "DESIGN.md" and not include_design) or (
+            minimal and rel not in MINIMAL
+        ):
             continue
         target = dest / rel
         if target.exists():
             if rel == CONFIG:
                 stamp_version(target)
             elif rel in KIT_MANAGED:
-                target.write_bytes(data)  # scripts do kit (check.py e guard.py): sempre atualizam no --force
+                target.write_bytes(
+                    data
+                )  # scripts do kit (check.py e guard.py): sempre atualizam no --force
                 if updated is not None:
                     updated.append(rel)
                 continue
@@ -220,14 +260,24 @@ def main(argv: list[str]) -> int:
         allow_abbrev=False,
     )
     parser.add_argument("dest", type=Path, help="Caminho da pasta do projeto")
-    parser.add_argument("--name", type=str, default=None, help="Nome do projeto (padrão: nome da pasta)")
+    parser.add_argument(
+        "--name", type=str, default=None, help="Nome do projeto (padrão: nome da pasta)"
+    )
     parser.add_argument(
         "--minimal",
         action="store_true",
         help="Só documentos obrigatórios, pontes, checker, .agents/ideias/guard.py e .agents/ideias.json (sem skills nem hooks)",
     )
-    parser.add_argument("--with-design", action="store_true", help="Incluir DESIGN.md (projetos com interface)")
-    parser.add_argument("--no-design", action="store_true", help="Compatibilidade: não incluir DESIGN.md (já é o padrão)")
+    parser.add_argument(
+        "--with-design",
+        action="store_true",
+        help="Incluir DESIGN.md (projetos com interface)",
+    )
+    parser.add_argument(
+        "--no-design",
+        action="store_true",
+        help="Compatibilidade: não incluir DESIGN.md (já é o padrão)",
+    )
     parser.add_argument(
         "--force",
         action="store_true",
@@ -302,7 +352,9 @@ def main(argv: list[str]) -> int:
     else:
         print(f"Próximo passo: confira com: {check_cmd}")
     if not args.minimal:
-        print("Codex: marque o projeto como confiável para valerem .codex/hooks.json e .codex/rules/.")
+        print(
+            "Codex: marque o projeto como confiável para valerem .codex/hooks.json e .codex/rules/."
+        )
     return 0
 
 
