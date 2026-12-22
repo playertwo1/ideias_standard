@@ -2,6 +2,7 @@ import contextlib
 import io
 import json
 import os
+import shlex
 import shutil
 import sys
 import tempfile
@@ -223,6 +224,111 @@ class InitTest(unittest.TestCase):
         self.assertIn(".agents/ideias.json", help_text)
         self.assertIn("--with-design", help_text)
         self.assertIn("--no-design", help_text)
+
+    def test_regular_file_target_is_rejected_with_value_error(self):
+        file_target = self.tmp / "arquivo_existente.txt"
+        file_target.write_text("conteudo original", encoding="utf-8")
+
+        for force in (False, True):
+            with self.assertRaises(ValueError) as ctx:
+                init.init_project(file_target, force=force)
+            self.assertIn("não é uma pasta", str(ctx.exception))
+
+            err = io.StringIO()
+            argv = [str(file_target), "--force"] if force else [str(file_target)]
+            with contextlib.redirect_stderr(err):
+                code = init.main(argv)
+            self.assertEqual(code, 1)
+            self.assertIn("não é uma pasta", err.getvalue())
+            self.assertEqual(file_target.read_text(encoding="utf-8"), "conteudo original")
+
+    def test_next_step_check_command_adapts_to_subdirectory_spaces_and_cwd(self):
+        prev_cwd = Path.cwd()
+        os.chdir(self.tmp)
+        self.addCleanup(os.chdir, prev_cwd)
+
+        # Subdirectory target
+        out_sub = io.StringIO()
+        with contextlib.redirect_stdout(out_sub):
+            code_sub = init.main(["meu-projeto"])
+        self.assertEqual(code_sub, 0)
+        next_sub = next(line for line in out_sub.getvalue().splitlines() if line.startswith("Próximo passo:"))
+        self.assertIn("confira com: python meu-projeto/.agents/ideias/check.py meu-projeto", next_sub)
+        self.assertIn('defina "verify" em .agents/ideias.json', next_sub)
+
+        # Target path with spaces (quoted via shlex.quote)
+        out_space = io.StringIO()
+        with contextlib.redirect_stdout(out_space):
+            code_space = init.main(["meu projeto"])
+        self.assertEqual(code_space, 0)
+        next_space = next(line for line in out_space.getvalue().splitlines() if line.startswith("Próximo passo:"))
+        expected_cmd = "python 'meu projeto/.agents/ideias/check.py' 'meu projeto'"
+        self.assertIn(f"confira com: {expected_cmd}", next_space)
+        tokens = shlex.split(expected_cmd)
+        self.assertEqual(tokens, ["python", "meu projeto/.agents/ideias/check.py", "meu projeto"])
+        self.assertTrue((self.tmp / tokens[1]).is_file())
+        self.assertTrue((self.tmp / tokens[2]).is_dir())
+
+        # Current-directory target
+        cwd_target = self.tmp / "atual"
+        cwd_target.mkdir()
+        os.chdir(cwd_target)
+        out_cwd = io.StringIO()
+        with contextlib.redirect_stdout(out_cwd):
+            code_cwd = init.main(["."])
+        self.assertEqual(code_cwd, 0)
+        next_cwd = next(line for line in out_cwd.getvalue().splitlines() if line.startswith("Próximo passo:"))
+        self.assertIn("confira com: python .agents/ideias/check.py .", next_cwd)
+
+    def test_force_with_verify_set_omits_verify_prompt_and_handles_unset_fallbacks(self):
+        dest = self.tmp / "com_verify"
+        init.init_project(dest)
+        (dest / ".agents/ideias.json").write_text(
+            json.dumps({"kit_version": "1.4.0", "verify": "python -m unittest"}),
+            encoding="utf-8",
+        )
+
+        # Verify set, placeholders still pending
+        out_pending = io.StringIO()
+        with contextlib.redirect_stdout(out_pending):
+            code_pending = init.main([str(dest), "--force"])
+        self.assertEqual(code_pending, 0)
+        next_pending = next(line for line in out_pending.getvalue().splitlines() if line.startswith("Próximo passo:"))
+        self.assertIn("preencha ", next_pending)
+        self.assertNotIn('defina "verify"', next_pending)
+        self.assertIn(f"e confira com: {init.format_check_command(dest)}", next_pending)
+
+        # Verify set, no pending placeholders
+        for doc in init.CHECKED_DOCS:
+            p = dest / doc
+            if p.is_file():
+                p.write_text("# preenchido\n", encoding="utf-8")
+        out_clean = io.StringIO()
+        with contextlib.redirect_stdout(out_clean):
+            code_clean = init.main([str(dest), "--force"])
+        self.assertEqual(code_clean, 0)
+        next_clean = next(line for line in out_clean.getvalue().splitlines() if line.startswith("Próximo passo:"))
+        self.assertEqual(next_clean, f"Próximo passo: confira com: {init.format_check_command(dest)}")
+
+        # Whitespace-only verify, missing file, and unreadable file fall back to unset
+        (dest / ".agents/ideias.json").write_text(
+            json.dumps({"kit_version": init.KIT_VERSION, "verify": "   "}),
+            encoding="utf-8",
+        )
+        self.assertFalse(init.has_verify_command(dest))
+        out_ws = io.StringIO()
+        with contextlib.redirect_stdout(out_ws):
+            code_ws = init.main([str(dest), "--force"])
+        self.assertEqual(code_ws, 0)
+        next_ws = next(line for line in out_ws.getvalue().splitlines() if line.startswith("Próximo passo:"))
+        self.assertIn('defina "verify" em .agents/ideias.json', next_ws)
+
+        missing_dir = self.tmp / "sem_config"
+        missing_dir.mkdir()
+        self.assertFalse(init.has_verify_command(missing_dir))
+
+        (dest / ".agents/ideias.json").write_bytes(b"\xff\xfe")
+        self.assertFalse(init.has_verify_command(dest))
 
 
 if __name__ == "__main__":

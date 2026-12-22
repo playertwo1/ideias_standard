@@ -13,6 +13,7 @@ import io
 import json
 import os
 import re
+import shlex
 import sys
 import zipfile
 from datetime import date
@@ -127,6 +128,30 @@ def format_file_list(files: list[str]) -> str:
     return ", ".join(files[:-1]) + f" e {files[-1]}"
 
 
+def has_verify_command(dest: Path) -> bool:
+    path = dest / CONFIG
+    if not path.is_file():
+        return False
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return False
+    if not isinstance(data, dict):
+        return False
+    verify = data.get("verify")
+    return isinstance(verify, str) and bool(verify.strip())
+
+
+def format_check_command(dest: Path, cwd: Path | None = None) -> str:
+    base = (cwd if cwd is not None else Path.cwd()).resolve()
+    resolved_dest = dest.resolve() if dest.is_absolute() else (base / dest).resolve()
+    if resolved_dest == base:
+        return f"python {CHECKER_DEST} ."
+    checker = shlex.quote((dest / CHECKER_DEST).as_posix())
+    target = shlex.quote(dest.as_posix())
+    return f"python {checker} {target}"
+
+
 def stamp_version(path: Path) -> None:
     """Atualiza kit_version num .agents/ideias.json existente, preservando o resto (ex.: verify)."""
     try:
@@ -154,6 +179,8 @@ def stamp_version(path: Path) -> None:
 def init_project(dest: Path, name: str | None = None, no_design: bool = False, force: bool = False,
                  minimal: bool = False, updated: list[str] | None = None, with_design: bool = False) -> list[str]:
     """Cria os arquivos do template em dest. Nunca sobrescreve arquivos do projeto: devolve os que foram mantidos."""
+    if dest.exists() and not dest.is_dir():
+        raise ValueError(f"destino existe e não é uma pasta: {dest}. Informe um caminho de pasta válido.")
     if dest.exists() and any(dest.iterdir()) and not force:
         raise ValueError(f"pasta de destino não está vazia: {dest}. Use --force para adicionar só os arquivos que faltam.")
 
@@ -264,16 +291,16 @@ def main(argv: list[str]) -> int:
     for rel in kept:
         print(f"mantido (já existia): {rel}")
     pending = pending_placeholder_files(args.dest)
+    check_cmd = format_check_command(args.dest)
+    steps: list[str] = []
     if pending:
-        print(
-            f"Próximo passo: preencha {format_file_list(pending)}, defina \"verify\" em .agents/ideias.json"
-            " e confira com: python .agents/ideias/check.py ."
-        )
+        steps.append(f"preencha {format_file_list(pending)}")
+    if not has_verify_command(args.dest):
+        steps.append(f'defina "verify" em {CONFIG}')
+    if steps:
+        print(f"Próximo passo: {', '.join(steps)} e confira com: {check_cmd}")
     else:
-        print(
-            "Próximo passo: defina \"verify\" em .agents/ideias.json"
-            " e confira com: python .agents/ideias/check.py ."
-        )
+        print(f"Próximo passo: confira com: {check_cmd}")
     if not args.minimal:
         print("Codex: marque o projeto como confiável para valerem .codex/hooks.json e .codex/rules/.")
     return 0
