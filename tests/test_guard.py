@@ -89,6 +89,11 @@ class PreToolTest(unittest.TestCase):
             "time cat .env",
             "time -p cat .env",
             "builtin source .env",
+            ". .env",
+            ". ./.env",
+            "builtin . .env",
+            "FOO=1 . .env",
+            "sh -c '. .env'",
             "exec -a foo cat .env",
             "nohup cat .env",
             "nice -n 10 cat .env",
@@ -218,6 +223,10 @@ class PreToolTest(unittest.TestCase):
         cases = (
             ("repeated_git_push", "git push " * 500 + '"'),
             ("repeated_reader", "cat foo " * 1000 + '"'),
+            ("repeated_dot_source", ". " * 2000 + '"'),
+            ("repeated_dots", "." * 5000 + '"'),
+            ("repeated_input_redir", "< foo " * 1000 + '"'),
+            ("repeated_lt", "<" * 5000 + '"'),
             ("heredoc_apostrophe", heredoc_with_apostrophe),
             ("long_f_flag_token", "git push -" + "f" * 5000 + '- "'),
         )
@@ -256,6 +265,44 @@ class PreToolTest(unittest.TestCase):
             r"echo \< .env",
             "cat <<< .env",
             "cat << .env",
+        ):
+            self.assertIsNone(guard.find_violation(bash(cmd)), cmd)
+
+    def test_blocks_posix_dot_source_and_fallback_input_redirections(self):
+        for cmd in (
+            ". .env",
+            ". ./.env",
+            "builtin . .env",
+            '. .env && echo "unclosed',
+            '. ./.env && echo "unclosed',
+            'builtin . .env && echo "unclosed',
+            '(. .env && echo "unclosed',
+            '{. .env && echo "unclosed',
+            '< .env cat && echo "unclosed',
+            '<.env cat && echo "unclosed',
+            'read -r line < .env && echo "unclosed',
+            '0<.env && echo "unclosed',
+            '3<>.env && echo "unclosed',
+            'cat <> .env && echo "unclosed',
+        ):
+            self.assertIsNotNone(guard.find_violation(bash(cmd)), cmd)
+        for cmd in (
+            ". .env.example",
+            ". .env.sample",
+            ". .env.template",
+            ". .envrc",
+            "./script.sh .env",
+            '. .env.example && echo "unclosed',
+            './script.sh .env && echo "unclosed',
+            'echo foo.bar .env && echo "unclosed',
+            'echo .env > out.txt && echo "unclosed',
+            'echo .env >> .gitignore && echo "unclosed',
+            '< .env.example cat && echo "unclosed',
+            '0<.env.sample && echo "unclosed',
+            'read << .env && echo "unclosed',
+            'read <<- .env && echo "unclosed',
+            'read <<< .env && echo "unclosed',
+            'echo <&3 .env && echo "unclosed',
         ):
             self.assertIsNone(guard.find_violation(bash(cmd)), cmd)
 
