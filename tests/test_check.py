@@ -114,6 +114,48 @@ class CheckTest(unittest.TestCase):
         (p / ".agents" / "ideias.json").write_text("{quebrado", encoding="utf-8")
         self.assertIn("JSON inválido", messages(check.check(p)))
 
+    def test_non_string_verify_fails_in_standard_and_template_modes(self):
+        invalid_values = [
+            ["pytest"],
+            None,
+            123,
+            True,
+            {},
+        ]
+        expected = ("FAIL", '.agents/ideias.json: campo "verify" deve ser uma string')
+
+        standard_project = self.copy("examples/command")
+        template_project = self.tmp / "template"
+
+        for template_mode, p in ((False, standard_project), (True, template_project)):
+            for value in invalid_values:
+                with self.subTest(template=template_mode, verify=value):
+                    payload = json.dumps({"kit_version": "1.5.0", "verify": value})
+                    (p / ".agents" / "ideias.json").write_text(payload, encoding="utf-8")
+                    found = check.check(p, template=template_mode)
+                    self.assertEqual(found, [expected])
+
+    def test_omitted_empty_and_whitespace_verify_in_both_modes(self):
+        cases = [
+            ("omitted", {"kit_version": "1.5.0"}),
+            ("empty", {"kit_version": "1.5.0", "verify": ""}),
+            ("whitespace", {"kit_version": "1.5.0", "verify": "   "}),
+        ]
+
+        standard_project = self.copy("examples/command")
+        template_project = self.tmp / "template"
+
+        for label, payload in cases:
+            raw = json.dumps(payload)
+            with self.subTest(mode="standard", case=label):
+                (standard_project / ".agents" / "ideias.json").write_text(raw, encoding="utf-8")
+                found = check.check(standard_project, template=False)
+                self.assertEqual(levels(found), ["WARN"])
+                self.assertIn("'verify' vazio", messages(found))
+            with self.subTest(mode="template", case=label):
+                (template_project / ".agents" / "ideias.json").write_text(raw, encoding="utf-8")
+                self.assertEqual(check.check(template_project, template=True), [])
+
     def test_json_output_and_exit_codes(self):
         self.assertEqual(check.main([str(ROOT / "examples" / "command")]), 0)
         self.assertEqual(check.main([str(ROOT / "template")]), 1)

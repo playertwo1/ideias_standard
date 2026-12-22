@@ -213,11 +213,15 @@ def check(root: Path, template: bool = False) -> list[tuple[str, str]]:
             else:
                 if not isinstance(data, dict):
                     found.append(("FAIL", ".agents/ideias.json: JSON deve ser um objeto ({...})"))
-                elif not template and not str(data.get("verify", "")).strip():
-                    if any((root / rel).is_file() for rel in HOOK_CONFIGS):
-                        found.append(("WARN", ".agents/ideias.json: 'verify' vazio; o hook de fim não roda a verificação"))
-                    else:
-                        found.append(("WARN", ".agents/ideias.json: 'verify' vazio; `python .agents/ideias/guard.py verify` não tem comando configurado"))
+                else:
+                    verify = data.get("verify", "")
+                    if not isinstance(verify, str):
+                        found.append(("FAIL", '.agents/ideias.json: campo "verify" deve ser uma string'))
+                    elif not template and not verify.strip():
+                        if any((root / rel).is_file() for rel in HOOK_CONFIGS):
+                            found.append(("WARN", ".agents/ideias.json: 'verify' vazio; o hook de fim não roda a verificação"))
+                        else:
+                            found.append(("WARN", ".agents/ideias.json: 'verify' vazio; `python .agents/ideias/guard.py verify` não tem comando configurado"))
     found += check_skills(root, seen_errors)
     found += [("FAIL", f"link quebrado: {b}") for b in broken_links(root, found, seen_errors)]
     return found
