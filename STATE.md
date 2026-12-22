@@ -1,14 +1,15 @@
 # STATE — ponto de retomada
 
-**Atualizado:** 2026-12-20 · **Marco ativo:** v1.1 — Piloto · **Estado:** READY
+**Atualizado:** 2026-12-22 · **Marco ativo:** v1.1 — Piloto · **Estado:** READY
 
 ## O que funciona hoje (confirmado no código)
 - `template/` com documentos, 4 skills (`.agents/skills/` + espelho `.claude/skills/`), hook `.agents/ideias/guard.py` ligado em Claude, Codex e Antigravity, e pontes (`CLAUDE.md`, `.gemini/settings.json`).
-- `scripts/init.py` baixa a tag `v1.6.0`, copia o checker para o projeto, grava `kit_version`; `DESIGN.md` opt-in (`--with-design`, mantendo `--no-design` por compatibilidade), preenche a data ISO no `STATE.md`, adapta `AGENTS.md`/`ROADMAP.md` em `--minimal`, lista dinamicamente todos os arquivos com placeholders pendentes no próximo passo e mantém `--force` com erros categorizados.
+- `scripts/init.py` baixa a tag `v1.6.0`, copia o checker para o projeto, grava `kit_version`; `DESIGN.md` opt-in (`--with-design`, mantendo `--no-design` por compatibilidade), preenche a data ISO no `STATE.md`, adapta `AGENTS.md`/`ROADMAP.md` em `--minimal`, lista dinamicamente todos os arquivos com placeholders pendentes no próximo passo, imprime comando de `check.py` sensível ao destino (com `shlex.quote`), omite a instrução de `"verify"` quando já configurado, rejeita arquivos regulares como destino e mantém `--force` com erros categorizados.
 - `scripts/check.py`: CLI via `argparse` (rejeita flags desconhecidas, suporta `-h`/`--help`), leitura segura UTF-8 sem traceback em arquivos inválidos/ilegíveis, saída de texto alinhada com `--strict` e `--json`, números de linha exatos nos placeholders, aviso de `verify` sensível à presença de hooks, arquivos, `STATE.md`, `CLAUDE.md`, skills e espelho, links quebrados.
 - CI em Ubuntu e Windows, Python 3.11–3.13, com gates de `ruff`, `mypy`, `unittest` e `check.py --strict`.
 
 ## Última atividade
+- 2026-12-22: `scripts/init.py` agora rejeita arquivos regulares como destino com `ValueError` (inclusive no `--force`), imprime o comando de `check.py` adaptado ao destino com `shlex.quote` e omite o lembrete de `"verify"` quando já definido em `.agents/ideias.json`, com cobertura em `tests/test_init.py`.
 - 2026-12-19: `template/.agents/ideias/guard.py` teve as regexes de fallback com curingas (`ENV_IN_COMMAND` e `DANGEROUS`) substituídas por divisão em segmentos (`[|;&\n]`) e casamento linear por token em `_check_command_fallback`, eliminando backtracking superlinear O(N^2)/O(N^3) com novos testes de paridade, precedência e tempo em `tests/test_guard.py`.
 - 2026-12-19: `template/.agents/ideias/guard.py` migrado para parser estruturado de segmentos (`ShellSegment` com `argv` e `input_redirs` separados), fechando bypasses de redirecionamento compacto/inicial, opções POSIX `-c` (como `--`, `-e`, `-x`, `-o`) e `env -S`/`--split-string`, com regressões em `tests/test_guard.py`.
 - 2026-12-18: `template/.agents/ideias/guard.py` evoluído para parser recursivo de segmentos shell (subshells `(...)`, grupos `{ ... }`, substituições `$(...)` e crases com limite de profundidade e fail-closed, remoção iterativa de palavras-chave/wrappers, shells aninhados e normalização de prefixos de caminho em leitores), com cobertura em `tests/test_guard.py`.
