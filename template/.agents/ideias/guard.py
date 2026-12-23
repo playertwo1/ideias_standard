@@ -23,6 +23,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 CONFIG = ROOT / ".agents" / "ideias.json"
 MAX_STOP_FAILURES = 3  # depois disso deixa encerrar, para não prender o agente num loop
+VERIFY_TIMEOUT_SECONDS = (
+    540  # 9 min (< 600s dos hooks para emitir NOT_RUN antes do kill)
+)
 
 ENV_NAME = re.compile(r"^\.env(\.(?!example$|sample$|template$)[\w.-]+)?$")
 READER_COMMANDS = {
@@ -149,10 +152,71 @@ ENV_SHORT_OPTS_WITH_VALUE = {"u", "C", "P"}
 COMMAND_KEYS = {"command", "commandline", "cmd", "script"}
 
 
+DOUBLE_QUOTE_ESCAPES = ('"', "\\", "$", "`")
+UNQUOTED_ESCAPES = frozenset(
+    (
+        " ",
+        "\t",
+        '"',
+        "'",
+        ";",
+        "|",
+        "&",
+        "\n",
+        "(",
+        ")",
+        "{",
+        "}",
+        "$",
+        "`",
+        "<",
+        ">",
+    )
+)
+DOLLAR_WORD_DELIMITERS = frozenset((" ", "\t", "\n", "\r", ";", "|", "&"))
+BRACE_OPEN_FOLLOWERS = frozenset((" ", "\t", "\n", "\r", ";"))
+BRACE_CLOSE_FOLLOWERS = frozenset((" ", "\t", "\n", "\r", ";", "|", "&", ")"))
+
+
 @dataclass
 class ShellSegment:
     argv: list[str] = field(default_factory=list)
     input_redirs: list[str] = field(default_factory=list)
+
+
+def _skip_comment(command: str, idx: int) -> int:
+    """Avança o cursor até o fim da linha de um comentário `#`."""
+    n = len(command)
+    while idx < n and command[idx] != "\n":
+        idx += 1
+    return idx
+
+
+def _consume_single_quoted_unit(command: str, idx: int) -> tuple[str | None, int]:
+    """Consome um caractere dentro de aspas simples; retorna (None, next_idx) ao fechar."""
+    ch = command[idx]
+    if ch == "'":
+        return None, idx + 1
+    return ch, idx + 1
+
+
+def _consume_double_quoted_unit(
+    command: str, idx: int, depth: int
+) -> tuple[str, str | None, int]:
+    """Consome uma unidade dentro de aspas duplas: ('end'|'char'|'sub', valor, next_idx)."""
+    ch = command[idx]
+    n = len(command)
+    if ch == '"':
+        return "end", None, idx + 1
+    if ch == "\\" and idx + 1 < n and command[idx + 1] in DOUBLE_QUOTE_ESCAPES:
+        return "char", command[idx + 1], idx + 2
+    if ch == "$" and idx + 1 < n and command[idx + 1] == "(":
+        inner, next_idx = _scan_dollar_substitution(command, idx, depth + 1)
+        return "sub", inner, next_idx
+    if ch == "`":
+        inner, next_idx = _scan_backtick_substitution(command, idx, True)
+        return "sub", inner, next_idx
+    return "char", ch, idx + 1
 
 
 def _scan_backtick_substitution(
@@ -177,6 +241,31 @@ def _scan_backtick_substitution(
     raise ValueError("unbalanced backtick substitution")
 
 
+def _step_dollar_unquoted(
+    command: str, idx: int, depth: int, paren_depth: int, at_word_start: bool
+) -> tuple[int, int, str | None, bool]:
+    """Processa um passo fora de aspas dentro de `$(...)`."""
+    ch = command[idx]
+    n = len(command)
+    if ch in ("'", '"'):
+        return idx + 1, paren_depth, ch, False
+    if ch == "\\" and idx + 1 < n:
+        return idx + 2, paren_depth, None, False
+    if ch == "#" and at_word_start:
+        return _skip_comment(command, idx), paren_depth, None, True
+    if ch == "`":
+        _, next_idx = _scan_backtick_substitution(command, idx, False)
+        return next_idx, paren_depth, None, False
+    if ch == "$" and idx + 1 < n and command[idx + 1] == "(":
+        _, next_idx = _scan_dollar_substitution(command, idx, depth + 1)
+        return next_idx, paren_depth, None, False
+    if ch == "(":
+        return idx + 1, paren_depth + 1, None, True
+    if ch == ")":
+        return idx + 1, paren_depth - 1, None, True
+    return idx + 1, paren_depth, None, ch in DOLLAR_WORD_DELIMITERS
+
+
 def _scan_dollar_substitution(
     command: str, start: int, _depth: int = 0
 ) -> tuple[str, int]:
@@ -185,65 +274,25 @@ def _scan_dollar_substitution(
         raise ValueError("max recursion depth exceeded")
     i = start + 2
     n = len(command)
-    depth = 1
+    paren_depth = 1
     sub_quote: str | None = None
     at_word_start = True
-
     while i < n:
-        ch = command[i]
         if sub_quote == "'":
-            if ch == "'":
+            ch, i = _consume_single_quoted_unit(command, i)
+            if ch is None:
                 sub_quote = None
-            i += 1
             continue
         if sub_quote == '"':
-            if ch == '"':
+            kind, _, i = _consume_double_quoted_unit(command, i, _depth)
+            if kind == "end":
                 sub_quote = None
-                i += 1
-            elif ch == "\\" and i + 1 < n and command[i + 1] in ('"', "\\", "$", "`"):
-                i += 2
-            elif ch == "$" and i + 1 < n and command[i + 1] == "(":
-                _, i = _scan_dollar_substitution(command, i, _depth + 1)
-            elif ch == "`":
-                _, i = _scan_backtick_substitution(command, i, True)
-            else:
-                i += 1
             continue
-
-        if ch in ("'", '"'):
-            sub_quote = ch
-            at_word_start = False
-            i += 1
-        elif ch == "\\" and i + 1 < n:
-            at_word_start = False
-            i += 2
-        elif ch == "#" and at_word_start:
-            while i < n and command[i] != "\n":
-                i += 1
-            at_word_start = True
-        elif ch == "`":
-            _, i = _scan_backtick_substitution(command, i, False)
-            at_word_start = False
-        elif ch == "$" and i + 1 < n and command[i + 1] == "(":
-            _, i = _scan_dollar_substitution(command, i, _depth + 1)
-            at_word_start = False
-        elif ch == "(":
-            depth += 1
-            at_word_start = True
-            i += 1
-        elif ch == ")":
-            depth -= 1
-            if depth == 0:
-                return command[start + 2 : i], i + 1
-            at_word_start = True
-            i += 1
-        elif ch in (" ", "\t", "\n", "\r", ";", "|", "&"):
-            at_word_start = True
-            i += 1
-        else:
-            at_word_start = False
-            i += 1
-
+        i, paren_depth, sub_quote, at_word_start = _step_dollar_unquoted(
+            command, i, _depth, paren_depth, at_word_start
+        )
+        if paren_depth == 0:
+            return command[start + 2 : i - 1], i
     raise ValueError("unbalanced command substitution")
 
 
@@ -270,212 +319,231 @@ def _build_shell_segment(raw_tokens: list[tuple[bool, str]]) -> ShellSegment:
     return ShellSegment(argv=argv, input_redirs=input_redirs)
 
 
+class _ShellScanner:
+    """Scanner interno para dividir comandos shell em segmentos estruturados."""
+
+    def __init__(self, command: str, depth: int = 0) -> None:
+        self.command = command
+        self.depth = depth
+        self.n = len(command)
+        self.i = 0
+        self.quote: str | None = None
+        self.in_token = False
+        self.token_quoted = False
+        self.paren_depth = 0
+        self.brace_depth = 0
+        self.token: list[str] = []
+        self.raw_tokens: list[tuple[bool, str]] = []
+        self.segments: list[ShellSegment] = []
+        self.nested_segments: list[ShellSegment] = []
+
+    def parse(self) -> list[ShellSegment]:
+        while self.i < self.n:
+            if self.quote == "'":
+                self._step_single_quote()
+            elif self.quote == '"':
+                self._step_double_quote()
+            else:
+                self._step_unquoted()
+        if self.quote is not None:
+            raise ValueError("unbalanced quote")
+        if self.paren_depth != 0:
+            raise ValueError("unbalanced parenthesis")
+        if self.brace_depth != 0:
+            raise ValueError("unbalanced brace")
+        self._flush_segment()
+        self.segments.extend(self.nested_segments)
+        return self.segments
+
+    def _flush_token(self) -> None:
+        if self.in_token:
+            self.raw_tokens.append((False, "".join(self.token)))
+            self.token.clear()
+            self.in_token = False
+            self.token_quoted = False
+
+    def _flush_segment(self) -> None:
+        self._flush_token()
+        if self.raw_tokens:
+            segment = _build_shell_segment(self.raw_tokens)
+            if segment.argv or segment.input_redirs:
+                self.segments.append(segment)
+            self.raw_tokens.clear()
+
+    def _step_single_quote(self) -> None:
+        ch, self.i = _consume_single_quoted_unit(self.command, self.i)
+        if ch is None:
+            self.quote = None
+        else:
+            self.token.append(ch)
+
+    def _step_double_quote(self) -> None:
+        kind, payload, self.i = _consume_double_quoted_unit(
+            self.command, self.i, self.depth
+        )
+        if kind == "end":
+            self.quote = None
+        elif kind == "sub" and payload is not None:
+            self.nested_segments.extend(parse_shell_segments(payload, self.depth + 1))
+        elif payload is not None:
+            self.token.append(payload)
+
+    def _consume_substitution(self, ch: str) -> bool:
+        if ch == "$" and self.i + 1 < self.n and self.command[self.i + 1] == "(":
+            inner, self.i = _scan_dollar_substitution(
+                self.command, self.i, self.depth + 1
+            )
+        elif ch == "`":
+            inner, self.i = _scan_backtick_substitution(self.command, self.i, False)
+        else:
+            return False
+        self.nested_segments.extend(parse_shell_segments(inner, self.depth + 1))
+        self.in_token = True
+        self.token_quoted = True
+        return True
+
+    def _consume_grouping(self, ch: str) -> bool:
+        if ch == "(":
+            self._flush_segment()
+            self.paren_depth += 1
+            self.i += 1
+            return True
+        if ch == ")":
+            if self.paren_depth == 0:
+                raise ValueError("unbalanced parenthesis")
+            self._flush_segment()
+            self.paren_depth -= 1
+            self.i += 1
+            return True
+        return self._consume_brace(ch)
+
+    def _consume_brace(self, ch: str) -> bool:
+        nxt_end = self.i + 1 == self.n
+        if (
+            ch == "{"
+            and not self.in_token
+            and (nxt_end or self.command[self.i + 1] in BRACE_OPEN_FOLLOWERS)
+        ):
+            self._flush_segment()
+            self.brace_depth += 1
+            self.i += 1
+            return True
+        if (
+            ch == "}"
+            and not self.in_token
+            and (nxt_end or self.command[self.i + 1] in BRACE_CLOSE_FOLLOWERS)
+        ):
+            if self.brace_depth == 0:
+                raise ValueError("unbalanced brace")
+            self._flush_segment()
+            self.brace_depth -= 1
+            self.i += 1
+            return True
+        return False
+
+    def _take_fd_prefix(self) -> str:
+        if (
+            self.in_token
+            and not self.token_quoted
+            and self.token
+            and all(c.isdigit() for c in self.token)
+        ):
+            fd = "".join(self.token)
+            self.token.clear()
+            self.in_token = False
+            self.token_quoted = False
+            return fd
+        self._flush_token()
+        return ""
+
+    def _consume_redirection(self, ch: str) -> bool:
+        if ch == "&" and self.i + 1 < self.n and self.command[self.i + 1] == ">":
+            self._flush_token()
+            op = "&>>" if self.command[self.i : self.i + 3] == "&>>" else "&>"
+            self.raw_tokens.append((True, op))
+            self.i += len(op)
+            return True
+        if ch not in ("<", ">"):
+            return False
+        fd = self._take_fd_prefix()
+        if ch == "<":
+            if self.command[self.i : self.i + 3] in ("<<<", "<<-"):
+                op = self.command[self.i : self.i + 3]
+            elif self.command[self.i : self.i + 2] in ("<>", "<&", "<<"):
+                op = self.command[self.i : self.i + 2]
+            else:
+                op = "<"
+        elif self.command[self.i : self.i + 2] in (">>", ">&", ">|"):
+            op = self.command[self.i : self.i + 2]
+        else:
+            op = ">"
+        self.i += len(op)
+        self.raw_tokens.append((True, fd + op))
+        return True
+
+    def _consume_operator(self, ch: str) -> bool:
+        if ch in (";", "\n", "\r", "|"):
+            self._flush_segment()
+            if (
+                ch == "|"
+                and self.i + 1 < self.n
+                and self.command[self.i + 1] in ("|", "&")
+            ):
+                self.i += 1
+            self.i += 1
+            return True
+        if ch == "&":
+            self._flush_segment()
+            if self.i + 1 < self.n and self.command[self.i + 1] == "&":
+                self.i += 1
+            self.i += 1
+            return True
+        return False
+
+    def _consume_unquoted_escape(self) -> bool:
+        if (
+            self.command[self.i] == "\\"
+            and self.i + 1 < self.n
+            and self.command[self.i + 1] in UNQUOTED_ESCAPES
+        ):
+            self.token.append(self.command[self.i + 1])
+            self.in_token = True
+            self.token_quoted = True
+            self.i += 2
+            return True
+        return False
+
+    def _step_unquoted(self) -> None:
+        ch = self.command[self.i]
+        if ch in ("'", '"'):
+            self.quote = ch
+            self.in_token = True
+            self.token_quoted = True
+            self.i += 1
+        elif ch in (" ", "\t"):
+            self._flush_token()
+            self.i += 1
+        elif ch == "#" and not self.in_token:
+            self.i = _skip_comment(self.command, self.i)
+        elif (
+            self._consume_substitution(ch)
+            or self._consume_grouping(ch)
+            or self._consume_redirection(ch)
+            or self._consume_operator(ch)
+            or self._consume_unquoted_escape()
+        ):
+            return
+        else:
+            self.token.append(ch)
+            self.in_token = True
+            self.i += 1
+
+
 def parse_shell_segments(command: str, _depth: int = 0) -> list[ShellSegment]:
     """Divide um comando shell em segmentos estruturados (argv + input_redirs), extraindo subshells e substituições."""
     if _depth > MAX_PARSE_DEPTH:
         raise ValueError("max recursion depth exceeded")
-
-    segments: list[ShellSegment] = []
-    nested_segments: list[ShellSegment] = []
-    raw_tokens: list[tuple[bool, str]] = []
-    token: list[str] = []
-    in_token = False
-    token_quoted = False
-    quote: str | None = None
-    paren_depth = 0
-    brace_depth = 0
-    i = 0
-    n = len(command)
-
-    def flush_token():
-        nonlocal in_token, token_quoted
-        if in_token:
-            raw_tokens.append((False, "".join(token)))
-            token.clear()
-            in_token = False
-            token_quoted = False
-
-    def flush_segment():
-        flush_token()
-        if raw_tokens:
-            segment = _build_shell_segment(raw_tokens)
-            if segment.argv or segment.input_redirs:
-                segments.append(segment)
-            raw_tokens.clear()
-
-    while i < n:
-        ch = command[i]
-        if quote == "'":
-            if ch == "'":
-                quote = None
-            else:
-                token.append(ch)
-            i += 1
-            continue
-        if quote == '"':
-            if ch == '"':
-                quote = None
-                i += 1
-            elif ch == "\\" and i + 1 < n and command[i + 1] in ('"', "\\", "$", "`"):
-                i += 1
-                token.append(command[i])
-                i += 1
-            elif ch == "$" and i + 1 < n and command[i + 1] == "(":
-                inner, i = _scan_dollar_substitution(command, i, _depth + 1)
-                nested_segments.extend(parse_shell_segments(inner, _depth + 1))
-            elif ch == "`":
-                inner, i = _scan_backtick_substitution(command, i, True)
-                nested_segments.extend(parse_shell_segments(inner, _depth + 1))
-            else:
-                token.append(ch)
-                i += 1
-            continue
-
-        if ch in ("'", '"'):
-            quote = ch
-            in_token = True
-            token_quoted = True
-            i += 1
-        elif ch in (" ", "\t"):
-            flush_token()
-            i += 1
-        elif ch == "#" and not in_token:
-            while i < n and command[i] != "\n":
-                i += 1
-        elif ch == "$" and i + 1 < n and command[i + 1] == "(":
-            inner, i = _scan_dollar_substitution(command, i, _depth + 1)
-            nested_segments.extend(parse_shell_segments(inner, _depth + 1))
-            in_token = True
-            token_quoted = True
-        elif ch == "`":
-            inner, i = _scan_backtick_substitution(command, i, False)
-            nested_segments.extend(parse_shell_segments(inner, _depth + 1))
-            in_token = True
-            token_quoted = True
-        elif ch == "(":
-            flush_segment()
-            paren_depth += 1
-            i += 1
-        elif ch == ")":
-            if paren_depth == 0:
-                raise ValueError("unbalanced parenthesis")
-            flush_segment()
-            paren_depth -= 1
-            i += 1
-        elif (
-            ch == "{"
-            and not in_token
-            and (i + 1 == n or command[i + 1] in (" ", "\t", "\n", "\r", ";"))
-        ):
-            flush_segment()
-            brace_depth += 1
-            i += 1
-        elif (
-            ch == "}"
-            and not in_token
-            and (
-                i + 1 == n
-                or command[i + 1] in (" ", "\t", "\n", "\r", ";", "|", "&", ")")
-            )
-        ):
-            if brace_depth == 0:
-                raise ValueError("unbalanced brace")
-            flush_segment()
-            brace_depth -= 1
-            i += 1
-        elif ch in (";", "\n", "\r", "|"):
-            flush_segment()
-            if ch == "|" and i + 1 < n and command[i + 1] in ("|", "&"):
-                i += 1
-            i += 1
-        elif ch in ("<", ">"):
-            fd = ""
-            if (
-                in_token
-                and not token_quoted
-                and token
-                and all(c.isdigit() for c in token)
-            ):
-                fd = "".join(token)
-                token.clear()
-                in_token = False
-                token_quoted = False
-            else:
-                flush_token()
-            if ch == "<":
-                if command[i : i + 3] in ("<<<", "<<-"):
-                    op = command[i : i + 3]
-                    i += 3
-                elif command[i : i + 2] in ("<>", "<&", "<<"):
-                    op = command[i : i + 2]
-                    i += 2
-                else:
-                    op = "<"
-                    i += 1
-            else:
-                if command[i : i + 2] in (">>", ">&", ">|"):
-                    op = command[i : i + 2]
-                    i += 2
-                else:
-                    op = ">"
-                    i += 1
-            raw_tokens.append((True, fd + op))
-        elif ch == "&":
-            if i + 1 < n and command[i + 1] == ">":
-                flush_token()
-                if command[i : i + 3] == "&>>":
-                    raw_tokens.append((True, "&>>"))
-                    i += 3
-                else:
-                    raw_tokens.append((True, "&>"))
-                    i += 2
-            else:
-                flush_segment()
-                if i + 1 < n and command[i + 1] == "&":
-                    i += 1
-                i += 1
-        elif (
-            ch == "\\"
-            and i + 1 < n
-            and command[i + 1]
-            in (
-                " ",
-                "\t",
-                '"',
-                "'",
-                ";",
-                "|",
-                "&",
-                "\n",
-                "(",
-                ")",
-                "{",
-                "}",
-                "$",
-                "`",
-                "<",
-                ">",
-            )
-        ):
-            i += 1
-            token.append(command[i])
-            in_token = True
-            token_quoted = True
-            i += 1
-        else:
-            token.append(ch)
-            in_token = True
-            i += 1
-
-    if quote is not None:
-        raise ValueError("unbalanced quote")
-    if paren_depth != 0:
-        raise ValueError("unbalanced parenthesis")
-    if brace_depth != 0:
-        raise ValueError("unbalanced brace")
-    flush_segment()
-    segments.extend(nested_segments)
-    return segments
+    return _ShellScanner(command, _depth).parse()
 
 
 def split_shell_commands(command: str, _depth: int = 0) -> list[list[str]]:
@@ -847,7 +915,7 @@ def run_verify(verify: str) -> subprocess.CompletedProcess:
         text=True,
         encoding="utf-8",
         errors="replace",
-        timeout=900,
+        timeout=VERIFY_TIMEOUT_SECONDS,
         check=False,
     )
 
@@ -872,6 +940,32 @@ def failure_counter() -> Path:
     return Path(tempfile.gettempdir()) / f"ideias-guard-{key}.count"
 
 
+def _read_failure_count(counter: Path) -> int:
+    if not counter.is_file():
+        return 0
+    try:
+        raw = counter.read_text(encoding="utf-8").strip()
+    except OSError:
+        return 0
+    return int(raw) if raw.isdigit() else 0
+
+
+def _handle_stop_failure(
+    agent: str,
+    counter: Path,
+    prior_failures: int,
+    block_reason: str,
+    limit_message: str,
+) -> int:
+    failures = prior_failures + 1
+    if failures >= MAX_STOP_FAILURES:
+        counter.unlink(missing_ok=True)
+        print(f"ideias guard: {limit_message}", file=sys.stderr)
+        return 0
+    counter.write_text(str(failures), encoding="utf-8")
+    return block(agent, block_reason)
+
+
 def stop(agent: str, event: dict) -> int:
     if not has_changes():
         return 0
@@ -881,43 +975,41 @@ def stop(agent: str, event: dict) -> int:
         verify = load_verify()
     except ValueError as err:
         config_error = str(err)
-    if not config_error and not verify:
-        return 0
     counter = failure_counter()
-    failures = (
-        int(counter.read_text())
-        if counter.is_file() and counter.read_text().strip().isdigit()
-        else 0
-    )
-    if event.get("stop_hook_active") or failures >= MAX_STOP_FAILURES:
+    if not config_error and not verify:
         counter.unlink(missing_ok=True)
-        print(
-            "ideias guard: verificação continua falhando; registre o bloqueio em STATE.md como FAIL.",
-            file=sys.stderr,
-        )
         return 0
+    prior_failures = _read_failure_count(counter)
+    if event.get("stop_hook_active"):
+        prior_failures = max(prior_failures, 1)
     if config_error:
-        counter.write_text(str(failures + 1))
-        return block(
+        return _handle_stop_failure(
             agent,
+            counter,
+            prior_failures,
             f"{config_error}. Corrija antes de encerrar ou registre FAIL no STATE.md.",
+            f"{config_error}. Verificação continua falhando; registre o bloqueio em STATE.md como FAIL.",
         )
     try:
         result = run_verify(verify)
     except subprocess.TimeoutExpired:
+        minutes = VERIFY_TIMEOUT_SECONDS // 60
         print(
-            f"ideias guard: `{verify}` passou de 15 min; registre NOT_RUN no STATE.md.",
+            f"ideias guard: `{verify}` passou de {minutes} min; registre NOT_RUN no STATE.md.",
             file=sys.stderr,
         )
         return 0
     if result.returncode == 0:
         counter.unlink(missing_ok=True)
         return 0
-    counter.write_text(str(failures + 1))
     tail = "\n".join((result.stdout + result.stderr).strip().splitlines()[-30:])
-    return block(
+    detail = f"\n{tail}" if tail else ""
+    return _handle_stop_failure(
         agent,
-        f"`{verify}` falhou (código {result.returncode}). Corrija antes de encerrar ou registre FAIL no STATE.md.\n{tail}",
+        counter,
+        prior_failures,
+        f"`{verify}` falhou (código {result.returncode}). Corrija antes de encerrar ou registre FAIL no STATE.md.{detail}",
+        f"`{verify}` falhou (código {result.returncode}). Verificação continua falhando; registre o bloqueio em STATE.md como FAIL.{detail}",
     )
 
 
