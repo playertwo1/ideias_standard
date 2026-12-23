@@ -27,24 +27,51 @@ class InitTest(unittest.TestCase):
     def test_kit_version_matches_version_file_and_template(self):
         version = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
         self.assertEqual(init.KIT_VERSION, version)
-        config = json.loads((ROOT / "template" / ".agents" / "ideias.json").read_text(encoding="utf-8"))
+        config = json.loads(
+            (ROOT / "template" / ".agents" / "ideias.json").read_text(encoding="utf-8")
+        )
         self.assertEqual(config["kit_version"], version)
         self.assertIn(f"/v{version}/", init.__doc__)
 
     def test_full_init_creates_docs_skills_hooks_and_checker(self):
         dest = self.tmp / "meu_projeto"
         init.init_project(dest, name="Meu Projeto")
-        for rel in ("README.md", "PROJECT.md", "ROADMAP.md", "STATE.md", "AGENTS.md", "CLAUDE.md", ".gitignore",
-                    ".gemini/settings.json", ".claude/settings.json", ".codex/hooks.json", ".codex/rules/ideias.rules",
-                    ".agents/hooks.json", ".agents/ideias.json", ".agents/ideias/guard.py", ".agents/ideias/check.py",
-                    ".agents/skills/auditar/SKILL.md", ".claude/skills/auditar/SKILL.md"):
+        for rel in (
+            "README.md",
+            "PROJECT.md",
+            "ROADMAP.md",
+            "STATE.md",
+            "AGENTS.md",
+            "CLAUDE.md",
+            ".gitignore",
+            ".gemini/settings.json",
+            ".claude/settings.json",
+            ".codex/hooks.json",
+            ".codex/rules/ideias.rules",
+            ".agents/hooks.json",
+            ".agents/ideias.json",
+            ".agents/ideias/guard.py",
+            ".agents/ideias/check.py",
+            ".agents/skills/auditar/SKILL.md",
+            ".claude/skills/auditar/SKILL.md",
+        ):
             self.assertTrue((dest / rel).is_file(), rel)
         self.assertFalse(list(dest.rglob("__pycache__")))
-        self.assertIn("# PROJECT — Meu Projeto", (dest / "PROJECT.md").read_text(encoding="utf-8"))
-        self.assertEqual((dest / ".agents/ideias/check.py").read_bytes(), (ROOT / "scripts/check.py").read_bytes())
+        self.assertIn(
+            "# PROJECT — Meu Projeto", (dest / "PROJECT.md").read_text(encoding="utf-8")
+        )
+        self.assertEqual(
+            (dest / ".agents/ideias/check.py").read_bytes(),
+            (ROOT / "scripts/check.py").read_bytes(),
+        )
         hooks = (dest / ".claude/settings.json").read_text(encoding="utf-8")
         self.assertIn('"python ' if os.name == "nt" else '"python3 ', hooks)
-        for rel in (".claude/settings.json", ".codex/hooks.json", ".agents/hooks.json", ".gemini/settings.json"):
+        for rel in (
+            ".claude/settings.json",
+            ".codex/hooks.json",
+            ".agents/hooks.json",
+            ".gemini/settings.json",
+        ):
             json.loads((dest / rel).read_text(encoding="utf-8"))
         self.assertEqual(check.check(dest, template=True), [])
 
@@ -75,19 +102,28 @@ class InitTest(unittest.TestCase):
         (dest / "README.md").write_text("meu readme", encoding="utf-8")
         (dest / "DESIGN.md").write_text("meu design", encoding="utf-8")
         (dest / ".agents/ideias").mkdir(parents=True)
-        (dest / ".agents/ideias.json").write_text('{"kit_version": "1.4.0", "verify": "make test"}', encoding="utf-8")
+        (dest / ".agents/ideias.json").write_text(
+            '{"kit_version": "1.4.0", "verify": "make test"}', encoding="utf-8"
+        )
         (dest / ".agents/ideias/check.py").write_text("# velho", encoding="utf-8")
         (dest / ".agents/ideias/guard.py").write_text("# guard velho", encoding="utf-8")
         updated = []
         kept = init.init_project(dest, force=True, no_design=True, updated=updated)
         self.assertTrue((dest / "PROJECT.md").is_file())
         self.assertEqual(sorted(kept), [".agents/ideias.json", "README.md"])
-        self.assertEqual(sorted(updated), [".agents/ideias/check.py", ".agents/ideias/guard.py"])
+        self.assertEqual(
+            sorted(updated), [".agents/ideias/check.py", ".agents/ideias/guard.py"]
+        )
         self.assertEqual((dest / "README.md").read_text(encoding="utf-8"), "meu readme")
         self.assertEqual((dest / "DESIGN.md").read_text(encoding="utf-8"), "meu design")
         config = json.loads((dest / ".agents/ideias.json").read_text(encoding="utf-8"))
-        self.assertEqual(config, {"kit_version": init.KIT_VERSION, "verify": "make test"})
-        self.assertEqual((dest / ".agents/ideias/check.py").read_bytes(), (ROOT / "scripts/check.py").read_bytes())
+        self.assertEqual(
+            config, {"kit_version": init.KIT_VERSION, "verify": "make test"}
+        )
+        self.assertEqual(
+            (dest / ".agents/ideias/check.py").read_bytes(),
+            (ROOT / "scripts/check.py").read_bytes(),
+        )
         self.assertEqual(
             (dest / ".agents/ideias/guard.py").read_bytes(),
             (ROOT / "template/.agents/ideias/guard.py").read_bytes(),
@@ -131,11 +167,17 @@ class InitTest(unittest.TestCase):
         cases = [
             (URLError("connection refused"), "erro de rede"),
             (zipfile.BadZipFile("not a zip"), "ZIP"),
-            (OSError(13, "Permission denied", str(dest)), "erro de sistema de arquivos"),
+            (
+                OSError(13, "Permission denied", str(dest)),
+                "erro de sistema de arquivos",
+            ),
         ]
         for exc, expected in cases:
             err = io.StringIO()
-            with mock.patch.object(init, "init_project", side_effect=exc), contextlib.redirect_stderr(err):
+            with (
+                mock.patch.object(init, "init_project", side_effect=exc),
+                contextlib.redirect_stderr(err),
+            ):
                 code = init.main([str(dest)])
             self.assertEqual(code, 1)
             self.assertIn(expected, err.getvalue())
@@ -200,7 +242,11 @@ class InitTest(unittest.TestCase):
         with contextlib.redirect_stdout(out_default):
             code = init.main([str(dest_default)])
         self.assertEqual(code, 0)
-        next_line = next(line for line in out_default.getvalue().splitlines() if line.startswith("Próximo passo:"))
+        next_line = next(
+            line
+            for line in out_default.getvalue().splitlines()
+            if line.startswith("Próximo passo:")
+        )
         for doc in ("PROJECT.md", "AGENTS.md", "STATE.md", "ROADMAP.md", "README.md"):
             self.assertIn(doc, next_line)
         self.assertNotIn("DESIGN.md", next_line)
@@ -210,8 +256,19 @@ class InitTest(unittest.TestCase):
         with contextlib.redirect_stdout(out_design):
             code = init.main([str(dest_design), "--with-design"])
         self.assertEqual(code, 0)
-        next_line_design = next(line for line in out_design.getvalue().splitlines() if line.startswith("Próximo passo:"))
-        for doc in ("PROJECT.md", "AGENTS.md", "STATE.md", "ROADMAP.md", "README.md", "DESIGN.md"):
+        next_line_design = next(
+            line
+            for line in out_design.getvalue().splitlines()
+            if line.startswith("Próximo passo:")
+        )
+        for doc in (
+            "PROJECT.md",
+            "AGENTS.md",
+            "STATE.md",
+            "ROADMAP.md",
+            "README.md",
+            "DESIGN.md",
+        ):
             self.assertIn(doc, next_line_design)
 
     def test_help_mentions_guard_and_ideias_json_for_minimal_and_design_flags(self):
@@ -240,7 +297,9 @@ class InitTest(unittest.TestCase):
                 code = init.main(argv)
             self.assertEqual(code, 1)
             self.assertIn("não é uma pasta", err.getvalue())
-            self.assertEqual(file_target.read_text(encoding="utf-8"), "conteudo original")
+            self.assertEqual(
+                file_target.read_text(encoding="utf-8"), "conteudo original"
+            )
 
     def test_next_step_check_command_adapts_to_subdirectory_spaces_and_cwd(self):
         prev_cwd = Path.cwd()
@@ -252,8 +311,15 @@ class InitTest(unittest.TestCase):
         with contextlib.redirect_stdout(out_sub):
             code_sub = init.main(["meu-projeto"])
         self.assertEqual(code_sub, 0)
-        next_sub = next(line for line in out_sub.getvalue().splitlines() if line.startswith("Próximo passo:"))
-        self.assertIn("confira com: python meu-projeto/.agents/ideias/check.py meu-projeto", next_sub)
+        next_sub = next(
+            line
+            for line in out_sub.getvalue().splitlines()
+            if line.startswith("Próximo passo:")
+        )
+        self.assertIn(
+            "confira com: python meu-projeto/.agents/ideias/check.py meu-projeto",
+            next_sub,
+        )
         self.assertIn('defina "verify" em .agents/ideias.json', next_sub)
 
         # Target path with spaces (quoted via shlex.quote)
@@ -261,11 +327,17 @@ class InitTest(unittest.TestCase):
         with contextlib.redirect_stdout(out_space):
             code_space = init.main(["meu projeto"])
         self.assertEqual(code_space, 0)
-        next_space = next(line for line in out_space.getvalue().splitlines() if line.startswith("Próximo passo:"))
+        next_space = next(
+            line
+            for line in out_space.getvalue().splitlines()
+            if line.startswith("Próximo passo:")
+        )
         expected_cmd = "python 'meu projeto/.agents/ideias/check.py' 'meu projeto'"
         self.assertIn(f"confira com: {expected_cmd}", next_space)
         tokens = shlex.split(expected_cmd)
-        self.assertEqual(tokens, ["python", "meu projeto/.agents/ideias/check.py", "meu projeto"])
+        self.assertEqual(
+            tokens, ["python", "meu projeto/.agents/ideias/check.py", "meu projeto"]
+        )
         self.assertTrue((self.tmp / tokens[1]).is_file())
         self.assertTrue((self.tmp / tokens[2]).is_dir())
 
@@ -277,10 +349,16 @@ class InitTest(unittest.TestCase):
         with contextlib.redirect_stdout(out_cwd):
             code_cwd = init.main(["."])
         self.assertEqual(code_cwd, 0)
-        next_cwd = next(line for line in out_cwd.getvalue().splitlines() if line.startswith("Próximo passo:"))
+        next_cwd = next(
+            line
+            for line in out_cwd.getvalue().splitlines()
+            if line.startswith("Próximo passo:")
+        )
         self.assertIn("confira com: python .agents/ideias/check.py .", next_cwd)
 
-    def test_force_with_verify_set_omits_verify_prompt_and_handles_unset_fallbacks(self):
+    def test_force_with_verify_set_omits_verify_prompt_and_handles_unset_fallbacks(
+        self,
+    ):
         dest = self.tmp / "com_verify"
         init.init_project(dest)
         (dest / ".agents/ideias.json").write_text(
@@ -293,7 +371,11 @@ class InitTest(unittest.TestCase):
         with contextlib.redirect_stdout(out_pending):
             code_pending = init.main([str(dest), "--force"])
         self.assertEqual(code_pending, 0)
-        next_pending = next(line for line in out_pending.getvalue().splitlines() if line.startswith("Próximo passo:"))
+        next_pending = next(
+            line
+            for line in out_pending.getvalue().splitlines()
+            if line.startswith("Próximo passo:")
+        )
         self.assertIn("preencha ", next_pending)
         self.assertNotIn('defina "verify"', next_pending)
         self.assertIn(f"e confira com: {init.format_check_command(dest)}", next_pending)
@@ -307,8 +389,14 @@ class InitTest(unittest.TestCase):
         with contextlib.redirect_stdout(out_clean):
             code_clean = init.main([str(dest), "--force"])
         self.assertEqual(code_clean, 0)
-        next_clean = next(line for line in out_clean.getvalue().splitlines() if line.startswith("Próximo passo:"))
-        self.assertEqual(next_clean, f"Próximo passo: confira com: {init.format_check_command(dest)}")
+        next_clean = next(
+            line
+            for line in out_clean.getvalue().splitlines()
+            if line.startswith("Próximo passo:")
+        )
+        self.assertEqual(
+            next_clean, f"Próximo passo: confira com: {init.format_check_command(dest)}"
+        )
 
         # Whitespace-only verify, missing file, and unreadable file fall back to unset
         (dest / ".agents/ideias.json").write_text(
@@ -320,7 +408,11 @@ class InitTest(unittest.TestCase):
         with contextlib.redirect_stdout(out_ws):
             code_ws = init.main([str(dest), "--force"])
         self.assertEqual(code_ws, 0)
-        next_ws = next(line for line in out_ws.getvalue().splitlines() if line.startswith("Próximo passo:"))
+        next_ws = next(
+            line
+            for line in out_ws.getvalue().splitlines()
+            if line.startswith("Próximo passo:")
+        )
         self.assertIn('defina "verify" em .agents/ideias.json', next_ws)
 
         missing_dir = self.tmp / "sem_config"

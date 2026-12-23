@@ -25,40 +25,84 @@ def read(path):
 
 class PreToolTest(unittest.TestCase):
     def test_blocks_secret_reads(self):
-        for event in (bash("cat .env"), bash("type config\\.env.local"), bash("grep KEY .env.production"),
-                      bash("cat .env.production.local"), bash("grep SECRET .env.development.local"),
-                      bash('cat ".env.production.local"'), bash("FOO=1 cat .env.local"),
-                      read("C:\\proj\\.env.local"), read("/proj/.env"),
-                      {"toolCall": {"name": "run_command", "args": {"CommandLine": "Get-Content .env"}}},
-                      {"toolCall": {"name": "view_file", "args": {"AbsolutePath": "/proj/.env"}}}):
+        for event in (
+            bash("cat .env"),
+            bash("type config\\.env.local"),
+            bash("grep KEY .env.production"),
+            bash("cat .env.production.local"),
+            bash("grep SECRET .env.development.local"),
+            bash('cat ".env.production.local"'),
+            bash("FOO=1 cat .env.local"),
+            read("C:\\proj\\.env.local"),
+            read("/proj/.env"),
+            {
+                "toolCall": {
+                    "name": "run_command",
+                    "args": {"CommandLine": "Get-Content .env"},
+                }
+            },
+            {"toolCall": {"name": "view_file", "args": {"AbsolutePath": "/proj/.env"}}},
+        ):
             self.assertIsNotNone(guard.find_violation(event), event)
 
     def test_allows_examples_and_mentions(self):
-        for event in (bash("cat .env.example"), bash("cat .env.sample"), bash("cat .env.template"),
-                      bash("cat .envrc"), read("/proj/.env.example"), read("/proj/.env.sample"),
-                      read("/proj/.env.template"), read("/proj/.envrc"),
-                      bash("echo .env >> .gitignore"), bash("git add .gitignore"),
-                      {"tool_name": "Write", "tool_input": {"file_path": ".gitignore", "content": "cat .env"}}):
+        for event in (
+            bash("cat .env.example"),
+            bash("cat .env.sample"),
+            bash("cat .env.template"),
+            bash("cat .envrc"),
+            read("/proj/.env.example"),
+            read("/proj/.env.sample"),
+            read("/proj/.env.template"),
+            read("/proj/.envrc"),
+            bash("echo .env >> .gitignore"),
+            bash("git add .gitignore"),
+            {
+                "tool_name": "Write",
+                "tool_input": {"file_path": ".gitignore", "content": "cat .env"},
+            },
+        ):
             self.assertIsNone(guard.find_violation(event), event)
 
     def test_blocks_destructive_git(self):
-        for cmd in ("git push --force", "git push origin main --force", "git commit -m x && git push -f",
-                    "git push -uf origin main", "git push --force-with-lease",
-                    "git push --force-with-lease=refs/heads/main:abc", "git -C repo push -uf",
-                    "git -c user.name=Bot push --force", "git reset --hard HEAD~1",
-                    "git clean --force", "git clean -fdx"):
+        for cmd in (
+            "git push --force",
+            "git push origin main --force",
+            "git commit -m x && git push -f",
+            "git push -uf origin main",
+            "git push --force-with-lease",
+            "git push --force-with-lease=refs/heads/main:abc",
+            "git -C repo push -uf",
+            "git -c user.name=Bot push --force",
+            "git reset --hard HEAD~1",
+            "git clean --force",
+            "git clean -fdx",
+        ):
             self.assertIsNotNone(guard.find_violation(bash(cmd)), cmd)
-        for cmd in ("git push origin main", "git reset --soft HEAD~1", "git clean -n", "ls -f build",
-                    "git log --format=%H", 'git commit -m "docs: forbid git reset --hard"',
-                    'git commit -m "fix push -f regex"', "git status",
-                    "git push origin main -- --force", "git reset HEAD -- --hard"):
+        for cmd in (
+            "git push origin main",
+            "git reset --soft HEAD~1",
+            "git clean -n",
+            "ls -f build",
+            "git log --format=%H",
+            'git commit -m "docs: forbid git reset --hard"',
+            'git commit -m "fix push -f regex"',
+            "git status",
+            "git push origin main -- --force",
+            "git reset HEAD -- --hard",
+        ):
             self.assertIsNone(guard.find_violation(bash(cmd)), cmd)
 
     def test_unbalanced_quotes_fail_closed(self):
-        for cmd in ('cat ".env.production.local', 'grep SECRET ".env.development.local',
-                    'type "config\\.env.local', 'git push -uf origin "main',
-                    'git push --force-with-lease=main "x', 'git clean --force "dir',
-                    'git reset --hard "HEAD~1'):
+        for cmd in (
+            'cat ".env.production.local',
+            'grep SECRET ".env.development.local',
+            'type "config\\.env.local',
+            'git push -uf origin "main',
+            'git push --force-with-lease=main "x',
+            'git clean --force "dir',
+            'git reset --hard "HEAD~1',
+        ):
             self.assertIsNotNone(guard.find_violation(bash(cmd)), cmd)
         for cmd in ('cat ".env.example', 'echo "hello'):
             self.assertIsNone(guard.find_violation(bash(cmd)), cmd)
@@ -322,7 +366,7 @@ class PreToolTest(unittest.TestCase):
             'sudo env -u FOO -S "cat .env"',
             'env -S "cat" .env',
             'env -S "git push" --force',
-            'env -S \'cat ".env\'',
+            "env -S 'cat \".env'",
         ):
             self.assertIsNotNone(guard.find_violation(bash(cmd)), cmd)
         for cmd in (
@@ -349,8 +393,14 @@ class PreToolTest(unittest.TestCase):
         )
 
     def run_guard(self, *args, stdin=""):
-        return subprocess.run([sys.executable, str(GUARD), *args], input=stdin, capture_output=True,
-                              text=True, encoding="utf-8", check=False)
+        return subprocess.run(
+            [sys.executable, str(GUARD), *args],
+            input=stdin,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
+        )
 
     def test_exit_contract_per_agent(self):
         event = json.dumps(bash("cat .env"))
@@ -360,8 +410,12 @@ class PreToolTest(unittest.TestCase):
         anti = self.run_guard("pre", "antigravity", stdin=event)
         self.assertEqual(anti.returncode, 0)
         self.assertEqual(json.loads(anti.stdout)["decision"], "deny")
-        self.assertEqual(self.run_guard("pre", "codex", stdin=json.dumps(bash("ls"))).returncode, 0)
-        self.assertEqual(self.run_guard("pre", "claude", stdin="não é json").returncode, 0)
+        self.assertEqual(
+            self.run_guard("pre", "codex", stdin=json.dumps(bash("ls"))).returncode, 0
+        )
+        self.assertEqual(
+            self.run_guard("pre", "claude", stdin="não é json").returncode, 0
+        )
         self.assertEqual(self.run_guard("desconhecido").returncode, 1)
 
     def test_help_flags_print_usage_to_stdout_and_exit_zero(self):
@@ -377,7 +431,10 @@ class PreToolTest(unittest.TestCase):
 
     def test_main_tolerates_streams_without_reconfigure(self):
         stdout, stderr = io.StringIO(), io.StringIO()
-        with mock.patch.object(sys, "stdout", stdout), mock.patch.object(sys, "stderr", stderr):
+        with (
+            mock.patch.object(sys, "stdout", stdout),
+            mock.patch.object(sys, "stderr", stderr),
+        ):
             code = guard.main(["--help"])
         self.assertEqual(code, 0)
         self.assertIn("Uso:", stdout.getvalue())
@@ -395,24 +452,44 @@ class StopTest(unittest.TestCase):
         subprocess.run(["git", "init", "-q"], cwd=self.tmp, check=True)
         self.guard = self.tmp / ".agents" / "ideias" / "guard.py"
         counter = Path(tempfile.gettempdir())
-        self.addCleanup(lambda: [p.unlink() for p in counter.glob("ideias-guard-*.count")
-                                 if p.name == self.counter_name()])
+        self.addCleanup(
+            lambda: [
+                p.unlink()
+                for p in counter.glob("ideias-guard-*.count")
+                if p.name == self.counter_name()
+            ]
+        )
 
     def counter_name(self):
         import hashlib
+
         return f"ideias-guard-{hashlib.sha1(str(self.tmp.resolve()).encode()).hexdigest()[:12]}.count"
 
     def set_verify(self, cmd):
-        (self.tmp / ".agents" / "ideias.json").write_text(json.dumps({"kit_version": "1.5.0", "verify": cmd}),
-                                                           encoding="utf-8")
+        (self.tmp / ".agents" / "ideias.json").write_text(
+            json.dumps({"kit_version": "1.5.0", "verify": cmd}), encoding="utf-8"
+        )
 
     def stop(self, event=None, agent="claude"):
-        return subprocess.run([sys.executable, str(self.guard), "stop", agent], input=json.dumps(event or {}),
-                              capture_output=True, text=True, encoding="utf-8", cwd=self.tmp, check=False)
+        return subprocess.run(
+            [sys.executable, str(self.guard), "stop", agent],
+            input=json.dumps(event or {}),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            cwd=self.tmp,
+            check=False,
+        )
 
     def run_verify_mode(self):
-        return subprocess.run([sys.executable, str(self.guard), "verify"],
-                              capture_output=True, text=True, encoding="utf-8", cwd=self.tmp, check=False)
+        return subprocess.run(
+            [sys.executable, str(self.guard), "verify"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            cwd=self.tmp,
+            check=False,
+        )
 
     def test_no_verify_configured_allows_stop(self):
         self.set_verify("")
@@ -432,11 +509,15 @@ class StopTest(unittest.TestCase):
         self.assertEqual(empty.stderr, "")
 
     def test_failing_verify_blocks_until_retry_limit(self):
-        self.set_verify(f'"{sys.executable}" -c "import sys; print(\'teste quebrou\'); sys.exit(3)"')
+        self.set_verify(
+            f'"{sys.executable}" -c "import sys; print(\'teste quebrou\'); sys.exit(3)"'
+        )
         first = self.stop()
         self.assertEqual(first.returncode, 2)
         self.assertIn("teste quebrou", first.stderr)
-        self.assertEqual(self.stop({"stop_hook_active": True}).returncode, 0)  # não prende o agente em loop
+        self.assertEqual(
+            self.stop({"stop_hook_active": True}).returncode, 0
+        )  # não prende o agente em loop
 
     def test_passing_verify_allows_stop(self):
         self.set_verify(f'"{sys.executable}" -c "print(1)"')
@@ -484,14 +565,18 @@ class StopTest(unittest.TestCase):
         )
         for label, payload, expected in cases:
             with self.subTest(case=label):
-                (Path(tempfile.gettempdir()) / self.counter_name()).unlink(missing_ok=True)
+                (Path(tempfile.gettempdir()) / self.counter_name()).unlink(
+                    missing_ok=True
+                )
                 config.write_bytes(payload)
                 claude = self.stop(agent="claude")
                 self.assertEqual(claude.returncode, 2)
                 self.assertIn(expected, claude.stderr)
                 self.assertNotIn("Traceback", claude.stderr)
 
-                (Path(tempfile.gettempdir()) / self.counter_name()).unlink(missing_ok=True)
+                (Path(tempfile.gettempdir()) / self.counter_name()).unlink(
+                    missing_ok=True
+                )
                 anti = self.stop(agent="antigravity")
                 self.assertEqual(anti.returncode, 0)
                 body = json.loads(anti.stdout)
@@ -517,7 +602,17 @@ class StopTest(unittest.TestCase):
         config.write_bytes(b"{broken")
         subprocess.run(["git", "add", "-A"], cwd=self.tmp, check=True)
         subprocess.run(
-            ["git", "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-m", "init", "-q"],
+            [
+                "git",
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.com",
+                "commit",
+                "-m",
+                "init",
+                "-q",
+            ],
             cwd=self.tmp,
             check=True,
         )

@@ -3,7 +3,7 @@
 Repositório do kit de projeto. Comece por `STATE.md`; abra `docs/` só se a tarefa pedir.
 
 ## Comandos
-- Verificar: `python -m unittest discover -s tests -v`, `python scripts/check.py examples/command --strict`, `python scripts/check.py template --template --strict` e `python scripts/check.py . --strict`
+- Verificar: `ruff check .`, `ruff format --check .`, `mypy . template/.agents/ideias/guard.py`, `python -m unittest discover -s tests -v`, `python scripts/check.py examples/command --strict`, `python scripts/check.py template --template --strict` e `python scripts/check.py . --strict`
 
 ## Regras
 1. Dogfooding: este repositório segue o próprio kit. Regra difícil de usar aqui não vai para o template.

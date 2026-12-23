@@ -51,7 +51,10 @@ class CheckTest(unittest.TestCase):
 
     def test_empty_next_action_fails(self):
         p = self.copy("examples/command")
-        (p / "STATE.md").write_text("# STATE\n\n## Próxima ação\n- \n\n## Bloqueios\n- nenhum\n", encoding="utf-8")
+        (p / "STATE.md").write_text(
+            "# STATE\n\n## Próxima ação\n- \n\n## Bloqueios\n- nenhum\n",
+            encoding="utf-8",
+        )
         self.assertIn("Próxima ação", messages(check.check(p)))
 
     def test_long_agents_and_bad_claude_warn(self):
@@ -62,14 +65,20 @@ class CheckTest(unittest.TestCase):
 
     def test_claude_md_with_extra_rules_warns(self):
         p = self.copy("examples/command")
-        (p / "CLAUDE.md").write_text("@AGENTS.md\n- regra só do Claude\n", encoding="utf-8")
+        (p / "CLAUDE.md").write_text(
+            "@AGENTS.md\n- regra só do Claude\n", encoding="utf-8"
+        )
         self.assertIn("regras próprias", messages(check.check(p)))
 
     def test_product_md_replaces_project_md(self):
         p = self.copy("examples/command")
         (p / "PROJECT.md").rename(p / "PRODUCT.md")
         for doc in ("README.md", "ROADMAP.md"):  # os dois linkam PROJECT.md
-            text = (p / doc).read_text(encoding="utf-8").replace("(PROJECT.md)", "(PRODUCT.md)")
+            text = (
+                (p / doc)
+                .read_text(encoding="utf-8")
+                .replace("(PROJECT.md)", "(PRODUCT.md)")
+            )
             (p / doc).write_text(text, encoding="utf-8")
         self.assertEqual(check.check(p), [])
         (p / "PRODUCT.md").unlink()
@@ -87,7 +96,9 @@ class CheckTest(unittest.TestCase):
         p = self.copy("examples/command")
         (p / "docs" / "notas.md").write_text(
             "[ok](../STATE.md) [web](https://x.dev) [âncora](#a) [quebrado](nao-existe.md)\n"
-            "```\n[em código](tambem-nao.md)\n```\n", encoding="utf-8")
+            "```\n[em código](tambem-nao.md)\n```\n",
+            encoding="utf-8",
+        )
         found = check.check(p)
         self.assertEqual(levels(found), ["FAIL"])
         self.assertIn("docs/notas.md → nao-existe.md", messages(found))
@@ -95,21 +106,30 @@ class CheckTest(unittest.TestCase):
     def test_skills_must_match_folder_and_mirror(self):
         p = self.copy("template")
         self.assertEqual(check.check_skills(p), [])
-        (p / ".claude" / "skills" / "auditar" / "SKILL.md").write_text("divergente", encoding="utf-8")
+        (p / ".claude" / "skills" / "auditar" / "SKILL.md").write_text(
+            "divergente", encoding="utf-8"
+        )
         self.assertIn("skills divergentes", messages(check.check_skills(p)))
         shutil.rmtree(p / ".claude" / "skills")
         self.assertEqual(levels(check.check_skills(p)), ["WARN"])
         skill = p / ".agents" / "skills" / "auditar" / "SKILL.md"
-        skill.write_text(skill.read_text(encoding="utf-8").replace("name: auditar", "name: Auditar"), encoding="utf-8")
+        skill.write_text(
+            skill.read_text(encoding="utf-8").replace("name: auditar", "name: Auditar"),
+            encoding="utf-8",
+        )
         self.assertIn("'name' deve ser igual à pasta", messages(check.check_skills(p)))
 
     def test_template_skills_have_no_placeholders(self):
         for skill in (ROOT / "template" / ".agents" / "skills").glob("*/SKILL.md"):
-            self.assertIsNone(check.PLACEHOLDER.search(skill.read_text(encoding="utf-8")), skill)
+            self.assertIsNone(
+                check.PLACEHOLDER.search(skill.read_text(encoding="utf-8")), skill
+            )
 
     def test_empty_verify_warns_outside_template(self):
         p = self.copy("examples/command")
-        (p / ".agents" / "ideias.json").write_text('{"kit_version": "1.5.0", "verify": ""}', encoding="utf-8")
+        (p / ".agents" / "ideias.json").write_text(
+            '{"kit_version": "1.5.0", "verify": ""}', encoding="utf-8"
+        )
         self.assertIn("'verify' vazio", messages(check.check(p)))
         (p / ".agents" / "ideias.json").write_text("{quebrado", encoding="utf-8")
         self.assertIn("JSON inválido", messages(check.check(p)))
@@ -131,7 +151,9 @@ class CheckTest(unittest.TestCase):
             for value in invalid_values:
                 with self.subTest(template=template_mode, verify=value):
                     payload = json.dumps({"kit_version": "1.5.0", "verify": value})
-                    (p / ".agents" / "ideias.json").write_text(payload, encoding="utf-8")
+                    (p / ".agents" / "ideias.json").write_text(
+                        payload, encoding="utf-8"
+                    )
                     found = check.check(p, template=template_mode)
                     self.assertEqual(found, [expected])
 
@@ -148,12 +170,16 @@ class CheckTest(unittest.TestCase):
         for label, payload in cases:
             raw = json.dumps(payload)
             with self.subTest(mode="standard", case=label):
-                (standard_project / ".agents" / "ideias.json").write_text(raw, encoding="utf-8")
+                (standard_project / ".agents" / "ideias.json").write_text(
+                    raw, encoding="utf-8"
+                )
                 found = check.check(standard_project, template=False)
                 self.assertEqual(levels(found), ["WARN"])
                 self.assertIn("'verify' vazio", messages(found))
             with self.subTest(mode="template", case=label):
-                (template_project / ".agents" / "ideias.json").write_text(raw, encoding="utf-8")
+                (template_project / ".agents" / "ideias.json").write_text(
+                    raw, encoding="utf-8"
+                )
                 self.assertEqual(check.check(template_project, template=True), [])
 
     def test_json_output_and_exit_codes(self):
@@ -233,11 +259,16 @@ class CheckTest(unittest.TestCase):
         skill_md.write_bytes("descrição inválida\n".encode("latin-1"))
         found = check.check(p, template=True)
         self.assertIn("FAIL", levels(found))
-        self.assertIn(".agents/skills/auditar/SKILL.md: arquivo não está em UTF-8", messages(found))
+        self.assertIn(
+            ".agents/skills/auditar/SKILL.md: arquivo não está em UTF-8",
+            messages(found),
+        )
 
     def test_oserror_emits_fail_without_traceback(self):
         p = self.copy("examples/command")
-        with mock.patch.object(Path, "read_text", side_effect=PermissionError(13, "Permission denied")):
+        with mock.patch.object(
+            Path, "read_text", side_effect=PermissionError(13, "Permission denied")
+        ):
             found_os = check.check(p)
         self.assertTrue(found_os)
         self.assertTrue(all(lvl == "FAIL" for lvl, _ in found_os))
@@ -245,7 +276,9 @@ class CheckTest(unittest.TestCase):
 
     def test_placeholder_diagnostics_include_exact_line_numbers_in_text_and_json(self):
         p = self.copy("examples/command")
-        (p / "README.md").write_text("# App\n\n{{resumo}}\n\nTexto\n\n{{comando}}\n", encoding="utf-8")
+        (p / "README.md").write_text(
+            "# App\n\n{{resumo}}\n\nTexto\n\n{{comando}}\n", encoding="utf-8"
+        )
         (p / "AGENTS.md").write_text("# AGENTS\n- {{regra}}\n", encoding="utf-8")
 
         out_text = io.StringIO()
@@ -253,8 +286,14 @@ class CheckTest(unittest.TestCase):
             code_text = check.main([str(p)])
         self.assertEqual(code_text, 1)
         text = out_text.getvalue()
-        self.assertIn("FAIL README.md: 2 linha(s) com {{placeholder}} não preenchido (linhas: 3, 7)", text)
-        self.assertIn("FAIL AGENTS.md: 1 linha(s) com {{placeholder}} não preenchido (linha: 2)", text)
+        self.assertIn(
+            "FAIL README.md: 2 linha(s) com {{placeholder}} não preenchido (linhas: 3, 7)",
+            text,
+        )
+        self.assertIn(
+            "FAIL AGENTS.md: 1 linha(s) com {{placeholder}} não preenchido (linha: 2)",
+            text,
+        )
 
         out_json = io.StringIO()
         with contextlib.redirect_stdout(out_json):
@@ -262,12 +301,19 @@ class CheckTest(unittest.TestCase):
         self.assertEqual(code_json, 1)
         data = json.loads(out_json.getvalue())
         msgs = [f["message"] for f in data["findings"]]
-        self.assertIn("README.md: 2 linha(s) com {{placeholder}} não preenchido (linhas: 3, 7)", msgs)
-        self.assertIn("AGENTS.md: 1 linha(s) com {{placeholder}} não preenchido (linha: 2)", msgs)
+        self.assertIn(
+            "README.md: 2 linha(s) com {{placeholder}} não preenchido (linhas: 3, 7)",
+            msgs,
+        )
+        self.assertIn(
+            "AGENTS.md: 1 linha(s) com {{placeholder}} não preenchido (linha: 2)", msgs
+        )
 
     def test_empty_verify_warning_is_hook_aware(self):
         p = self.copy("examples/command")
-        (p / ".agents" / "ideias.json").write_text('{"kit_version": "1.5.0", "verify": ""}', encoding="utf-8")
+        (p / ".agents" / "ideias.json").write_text(
+            '{"kit_version": "1.5.0", "verify": ""}', encoding="utf-8"
+        )
         (p / ".claude").mkdir(parents=True, exist_ok=True)
         (p / ".claude" / "settings.json").write_text("{}", encoding="utf-8")
         with_hooks = messages(check.check(p))
@@ -340,7 +386,9 @@ class CheckTest(unittest.TestCase):
                 any(part in check.SKIP_DIRS for part in rel_parts),
                 f"os.walk desceu em pasta ignorada: {visited_dir}",
             )
-        self.assertFalse(any("node_modules" in f.parts or "build" in f.parts for f in found_files))
+        self.assertFalse(
+            any("node_modules" in f.parts or "build" in f.parts for f in found_files)
+        )
 
 
 if __name__ == "__main__":
