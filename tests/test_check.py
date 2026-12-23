@@ -84,6 +84,13 @@ class CheckTest(unittest.TestCase):
         (p / "PRODUCT.md").unlink()
         self.assertIn("PROJECT.md ou PRODUCT.md", messages(check.check(p)))
 
+    def test_dual_project_and_product_md_emits_warn(self):
+        p = self.copy("examples/command")
+        (p / "PRODUCT.md").write_text("# Produto duplicado\n", encoding="utf-8")
+        found = check.check(p)
+        self.assertEqual(levels(found), ["WARN"])
+        self.assertIn("PROJECT.md e PRODUCT.md", messages(found))
+
     def test_unfilled_design_fails_only_when_present(self):
         p = self.copy("examples/command")
         (p / "DESIGN.md").unlink()

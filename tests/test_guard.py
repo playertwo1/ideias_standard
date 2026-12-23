@@ -392,6 +392,46 @@ class PreToolTest(unittest.TestCase):
             [["cat"], ["echo", ".env"]],
         )
 
+    def test_parse_shell_segments_nested_substitutions_comments_and_redirections(self):
+        nested = guard.parse_shell_segments('echo "$(echo $(cat .env))" `ls`')
+        self.assertEqual(nested[0].argv, ["echo", "", ""])
+        nested_argvs = [seg.argv for seg in nested[1:]]
+        self.assertIn(["cat", ".env"], nested_argvs)
+        self.assertIn(["ls"], nested_argvs)
+
+        with_comment = guard.parse_shell_segments("echo $(# ) ignored\ncat .env)")
+        self.assertIn(
+            guard.ShellSegment(argv=["cat", ".env"], input_redirs=[]),
+            with_comment,
+        )
+
+        redirs = guard.parse_shell_segments(
+            '3<>.env 0<.env.local cat 2>&1 &> out.log &>> err.log && "0"<.env'
+        )
+        self.assertEqual(
+            redirs,
+            [
+                guard.ShellSegment(argv=["cat"], input_redirs=[".env", ".env.local"]),
+                guard.ShellSegment(argv=["0"], input_redirs=[".env"]),
+            ],
+        )
+
+    def test_parse_shell_segments_unbalanced_delimiter_errors(self):
+        cases = (
+            ('echo "unterminated', "unbalanced quote"),
+            ("echo 'unterminated", "unbalanced quote"),
+            ("(echo hi", "unbalanced parenthesis"),
+            ("echo hi)", "unbalanced parenthesis"),
+            ("{ echo hi;", "unbalanced brace"),
+            ("echo hi; }", "unbalanced brace"),
+            ("echo $(cat .env", "unbalanced command substitution"),
+            ("echo `cat .env", "unbalanced backtick substitution"),
+            ("$(" * 12 + "echo hi" + ")" * 12, "max recursion depth exceeded"),
+        )
+        for cmd, expected in cases:
+            with self.subTest(cmd=cmd), self.assertRaisesRegex(ValueError, expected):
+                guard.parse_shell_segments(cmd)
+
     def run_guard(self, *args, stdin=""):
         return subprocess.run(
             [sys.executable, str(GUARD), *args],
@@ -512,16 +552,118 @@ class StopTest(unittest.TestCase):
         self.set_verify(
             f'"{sys.executable}" -c "import sys; print(\'teste quebrou\'); sys.exit(3)"'
         )
-        first = self.stop()
-        self.assertEqual(first.returncode, 2)
-        self.assertIn("teste quebrou", first.stderr)
-        self.assertEqual(
-            self.stop({"stop_hook_active": True}).returncode, 0
-        )  # não prende o agente em loop
+        for attempt in range(guard.MAX_STOP_FAILURES - 1):
+            event = {"stop_hook_active": True} if attempt > 0 else {}
+            res = self.stop(event)
+            self.assertEqual(res.returncode, 2)
+            self.assertIn("teste quebrou", res.stderr)
+
+        final = self.stop({"stop_hook_active": True})
+        self.assertEqual(final.returncode, 0)
+        self.assertIn("teste quebrou", final.stderr)
+        self.assertIn("STATE.md", final.stderr)
+        self.assertIn("FAIL", final.stderr)
+        self.assertFalse((Path(tempfile.gettempdir()) / self.counter_name()).exists())
 
     def test_passing_verify_allows_stop(self):
         self.set_verify(f'"{sys.executable}" -c "print(1)"')
         self.assertEqual(self.stop().returncode, 0)
+
+    def test_passing_verify_on_retry_with_stop_hook_active_succeeds_silently(self):
+        marker = self.tmp / "verify-ran.txt"
+        counter = Path(tempfile.gettempdir()) / self.counter_name()
+        counter.write_text("1", encoding="utf-8")
+        self.set_verify(
+            f"\"{sys.executable}\" -c \"from pathlib import Path; Path('{marker.name}').write_text('ok')\""
+        )
+        res = self.stop({"stop_hook_active": True}, agent="claude")
+        self.assertEqual(res.returncode, 0)
+        self.assertEqual(res.stderr, "")
+        self.assertTrue(marker.is_file())
+        self.assertFalse(counter.exists())
+
+    def test_passing_verify_and_repaired_config_clear_max_failures_counter(self):
+        counter = Path(tempfile.gettempdir()) / self.counter_name()
+        counter.write_text(str(guard.MAX_STOP_FAILURES), encoding="utf-8")
+        self.set_verify(f'"{sys.executable}" -c "print(\'ok\')"')
+        res = self.stop()
+        self.assertEqual(res.returncode, 0)
+        self.assertEqual(res.stderr, "")
+        self.assertFalse(counter.exists())
+
+        config = self.tmp / ".agents" / "ideias.json"
+        config.write_bytes(b"{broken")
+        first = self.stop()
+        self.assertEqual(first.returncode, 2)
+        self.assertTrue(counter.exists())
+
+        self.set_verify(f'"{sys.executable}" -c "print(\'fixed\')"')
+        repaired = self.stop({"stop_hook_active": True})
+        self.assertEqual(repaired.returncode, 0)
+        self.assertEqual(repaired.stderr, "")
+        self.assertFalse(counter.exists())
+
+    def test_stop_preserves_fresh_error_tail_and_enforces_cap_across_agents(self):
+        for agent in ("claude", "codex", "antigravity"):
+            with self.subTest(agent=agent):
+                counter = Path(tempfile.gettempdir()) / self.counter_name()
+                counter.unlink(missing_ok=True)
+                for attempt in range(1, guard.MAX_STOP_FAILURES + 1):
+                    self.set_verify(
+                        f'"{sys.executable}" -c "import sys; print(\'erro-tentativa-{attempt}\'); sys.exit(1)"'
+                    )
+                    res = self.stop({"stop_hook_active": attempt > 1}, agent=agent)
+                    if attempt < guard.MAX_STOP_FAILURES:
+                        if agent == "antigravity":
+                            self.assertEqual(res.returncode, 0)
+                            body = json.loads(res.stdout)
+                            self.assertEqual(body["decision"], "deny")
+                            self.assertIn(f"erro-tentativa-{attempt}", body["reason"])
+                        else:
+                            self.assertEqual(res.returncode, 2)
+                            self.assertIn(f"erro-tentativa-{attempt}", res.stderr)
+                    else:
+                        self.assertEqual(res.returncode, 0)
+                        self.assertEqual(res.stdout, "")
+                        self.assertIn(f"erro-tentativa-{attempt}", res.stderr)
+                        self.assertIn("STATE.md", res.stderr)
+                        self.assertIn("FAIL", res.stderr)
+                        self.assertFalse(counter.exists())
+
+    def test_verify_timeout_aligns_below_hook_timeouts_and_reports_matching_minutes(
+        self,
+    ):
+        claude_cfg = json.loads(
+            (ROOT / "template" / ".claude" / "settings.json").read_text(
+                encoding="utf-8"
+            )
+        )
+        claude_timeout = claude_cfg["hooks"]["Stop"][0]["hooks"][0]["timeout"]
+        anti_cfg = json.loads(
+            (ROOT / "template" / ".agents" / "hooks.json").read_text(encoding="utf-8")
+        )
+        anti_timeout = anti_cfg["ideias-guard"]["Stop"][0]["timeout"]
+
+        self.assertLess(guard.VERIFY_TIMEOUT_SECONDS, claude_timeout)
+        self.assertLess(guard.VERIFY_TIMEOUT_SECONDS, anti_timeout)
+
+        stderr = io.StringIO()
+        with (
+            mock.patch.object(guard, "has_changes", return_value=True),
+            mock.patch.object(guard, "load_verify", return_value="pytest"),
+            mock.patch.object(
+                guard,
+                "run_verify",
+                side_effect=subprocess.TimeoutExpired(
+                    "pytest", guard.VERIFY_TIMEOUT_SECONDS
+                ),
+            ),
+            mock.patch.object(sys, "stderr", stderr),
+        ):
+            code = guard.stop("claude", {})
+        self.assertEqual(code, 0)
+        self.assertIn(f"{guard.VERIFY_TIMEOUT_SECONDS // 60} min", stderr.getvalue())
+        self.assertIn("NOT_RUN", stderr.getvalue())
 
     def test_verify_mode(self):
         self.set_verify(f'"{sys.executable}" -c "import sys; sys.exit(4)"')
@@ -586,15 +728,27 @@ class StopTest(unittest.TestCase):
     def test_stop_config_error_respects_retry_limit_and_stop_hook_active(self):
         config = self.tmp / ".agents" / "ideias.json"
         config.write_bytes(b"{broken")
-        self.assertEqual(self.stop({"stop_hook_active": True}).returncode, 0)
 
-        for _ in range(guard.MAX_STOP_FAILURES):
+        # When stop_hook_active is true and counter file is missing, prior failures count as >= 1.
+        counter = Path(tempfile.gettempdir()) / self.counter_name()
+        counter.unlink(missing_ok=True)
+        for _ in range(guard.MAX_STOP_FAILURES - 2):
+            res = self.stop({"stop_hook_active": True})
+            self.assertEqual(res.returncode, 2)
+            self.assertIn("JSON inválido", res.stderr)
+        final_active = self.stop({"stop_hook_active": True})
+        self.assertEqual(final_active.returncode, 0)
+        self.assertIn("JSON inválido", final_active.stderr)
+        self.assertIn("STATE.md", final_active.stderr)
+
+        for _ in range(guard.MAX_STOP_FAILURES - 1):
             res = self.stop()
             self.assertEqual(res.returncode, 2)
             self.assertIn("JSON inválido", res.stderr)
 
         final = self.stop()
         self.assertEqual(final.returncode, 0)
+        self.assertIn("JSON inválido", final.stderr)
         self.assertIn("STATE.md", final.stderr)
 
     def test_stop_skips_config_error_when_git_tree_is_clean(self):

@@ -45,6 +45,9 @@ MINIMAL = {
 }
 HOOK_CONFIGS = {".claude/settings.json", ".codex/hooks.json", ".agents/hooks.json"}
 PLACEHOLDER = re.compile(r"\{\{[^{}\n]*\}\}")
+DOC_ALIASES: dict[str, tuple[str, ...]] = {
+    "PROJECT.md": ("PRODUCT.md",),
+}
 CHECKED_DOCS = (
     "PROJECT.md",
     "PRODUCT.md",
@@ -98,11 +101,26 @@ def remote_files():
                 yield CHECKER_DEST, zf.read(member)
 
 
-def adapt(rel: str, data: bytes, project_name: bytes, minimal: bool = False) -> bytes:
+def existing_doc_alias(dest: Path, rel: str) -> str | None:
+    for alias in DOC_ALIASES.get(rel, ()):
+        if (dest / alias).exists():
+            return alias
+    return None
+
+
+def adapt(
+    rel: str,
+    data: bytes,
+    project_name: bytes,
+    minimal: bool = False,
+    vision_doc: str = "PROJECT.md",
+) -> bytes:
     if rel.endswith(".md"):
         today = date.today().isoformat().encode("utf-8")
         data = data.replace(b"{{nome do projeto}}", project_name)
         data = data.replace(b"{{AAAA-MM-DD}}", today)
+        if rel == "ROADMAP.md" and vision_doc != "PROJECT.md":
+            data = data.replace(b"PROJECT.md", vision_doc.encode("utf-8"))
         if minimal:
             if rel == "AGENTS.md":
                 data = data.replace(
@@ -223,6 +241,11 @@ def init_project(
     dest.mkdir(parents=True, exist_ok=True)
     project_name = (name or dest.resolve().name).encode("utf-8")
     include_design = with_design and not no_design
+    vision_doc = (
+        existing_doc_alias(dest, "PROJECT.md") or "PROJECT.md"
+        if not (dest / "PROJECT.md").exists()
+        else "PROJECT.md"
+    )
     repo = find_local_repo()
     kept = []
     for rel, data in local_files(repo) if repo else remote_files():
@@ -243,8 +266,14 @@ def init_project(
                 continue
             kept.append(rel)
             continue
+        alias = existing_doc_alias(dest, rel)
+        if alias is not None:
+            kept.append(alias)
+            continue
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(adapt(rel, data, project_name, minimal=minimal))
+        target.write_bytes(
+            adapt(rel, data, project_name, minimal=minimal, vision_doc=vision_doc)
+        )
     return kept
 
 

@@ -226,9 +226,16 @@ def check(root: Path, template: bool = False) -> list[tuple[str, str]]:
     seen_errors: set[str] = set()
     present = []
     for names in CORE:
-        hit = next((n for n in names if (root / n).is_file()), None)
-        if hit:
-            present.append(hit)
+        matched = [n for n in names if (root / n).is_file()]
+        if matched:
+            present.append(matched[0])
+            if len(matched) > 1:
+                found.append(
+                    (
+                        "WARN",
+                        f"{' e '.join(matched)}: ambos existem; mantenha apenas um documento de visão para evitar ambiguidade",
+                    )
+                )
         else:
             found.append(("FAIL", f"{' ou '.join(names)}: arquivo obrigatório ausente"))
     present += [n for n in OPTIONAL if (root / n).is_file()]

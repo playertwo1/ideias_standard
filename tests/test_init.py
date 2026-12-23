@@ -422,6 +422,67 @@ class InitTest(unittest.TestCase):
         (dest / ".agents/ideias.json").write_bytes(b"\xff\xfe")
         self.assertFalse(init.has_verify_command(dest))
 
+    def test_force_with_product_md_skips_project_md_and_passes_check(self):
+        dest = self.tmp / "com_product"
+        dest.mkdir()
+        (dest / "PRODUCT.md").write_text(
+            "# Produto\n\nVisão do produto.\n", encoding="utf-8"
+        )
+        (dest / "README.md").write_text(
+            "# Produto\n\nVer [PRODUCT.md](PRODUCT.md).\n", encoding="utf-8"
+        )
+        (dest / "AGENTS.md").write_text(
+            "# AGENTS\n\nComece por `STATE.md`.\n", encoding="utf-8"
+        )
+        (dest / "ROADMAP.md").write_text(
+            "# ROADMAP\n\n**Visão:** [PRODUCT.md](PRODUCT.md)\n", encoding="utf-8"
+        )
+        (dest / "STATE.md").write_text(
+            "# STATE\n\n**Atualizado:** 2026-12-23\n\n## Próxima ação\n- Seguir plano.\n",
+            encoding="utf-8",
+        )
+        (dest / ".gitignore").write_text(".env\n", encoding="utf-8")
+        (dest / ".agents").mkdir()
+        (dest / ".agents/ideias.json").write_text(
+            json.dumps({"kit_version": "1.5.0", "verify": "python -m unittest"}),
+            encoding="utf-8",
+        )
+
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = init.main([str(dest), "--force"])
+        self.assertEqual(code, 0)
+        stdout = out.getvalue()
+        self.assertFalse((dest / "PROJECT.md").exists())
+        self.assertEqual(
+            (dest / "PRODUCT.md").read_text(encoding="utf-8"),
+            "# Produto\n\nVisão do produto.\n",
+        )
+        self.assertIn("mantido (já existia): PRODUCT.md", stdout)
+        next_line = next(
+            line for line in stdout.splitlines() if line.startswith("Próximo passo:")
+        )
+        self.assertNotIn("PROJECT.md", next_line)
+        self.assertEqual(check.check(dest), [])
+
+    def test_force_with_product_md_and_no_roadmap_adapts_links_in_both_modes(self):
+        for minimal in (False, True):
+            with self.subTest(minimal=minimal):
+                dest = self.tmp / f"product_no_roadmap_{'min' if minimal else 'full'}"
+                dest.mkdir()
+                (dest / "PRODUCT.md").write_text(
+                    "# Produto\n\nVisão existente.\n", encoding="utf-8"
+                )
+                kept = init.init_project(dest, force=True, minimal=minimal)
+                self.assertIn("PRODUCT.md", kept)
+                self.assertFalse((dest / "PROJECT.md").exists())
+                roadmap = (dest / "ROADMAP.md").read_text(encoding="utf-8")
+                self.assertIn("[PRODUCT.md](PRODUCT.md)", roadmap)
+                self.assertIn("`PRODUCT.md`", roadmap)
+                self.assertNotIn("PROJECT.md", roadmap)
+                self.assertEqual(check.broken_links(dest), [])
+                self.assertEqual(check.check(dest, template=True), [])
+
 
 if __name__ == "__main__":
     unittest.main()
