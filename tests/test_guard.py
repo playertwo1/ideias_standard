@@ -775,6 +775,101 @@ class StopTest(unittest.TestCase):
         self.assertEqual(res.stdout, "")
         self.assertEqual(res.stderr, "")
 
+    def test_clean_git_tree_clears_stale_failure_counter(self):
+        counter = Path(tempfile.gettempdir()) / self.counter_name()
+        counter.write_text(str(guard.MAX_STOP_FAILURES - 1), encoding="utf-8")
+        subprocess.run(["git", "add", "-A"], cwd=self.tmp, check=True)
+        subprocess.run(
+            [
+                "git",
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.com",
+                "commit",
+                "-m",
+                "clean",
+                "-q",
+            ],
+            cwd=self.tmp,
+            check=True,
+        )
+        res = self.stop()
+        self.assertEqual(res.returncode, 0)
+        self.assertFalse(counter.exists())
+
+    def test_verify_timeout_clears_stale_failure_counter(self):
+        counter = self.tmp / "timeout.count"
+        counter.write_text(str(guard.MAX_STOP_FAILURES - 1), encoding="utf-8")
+        stderr = io.StringIO()
+        with (
+            mock.patch.object(guard, "has_changes", return_value=True),
+            mock.patch.object(guard, "load_verify", return_value="pytest"),
+            mock.patch.object(guard, "failure_counter", return_value=counter),
+            mock.patch.object(
+                guard,
+                "run_verify",
+                side_effect=subprocess.TimeoutExpired(
+                    "pytest", guard.VERIFY_TIMEOUT_SECONDS
+                ),
+            ),
+            mock.patch.object(sys, "stderr", stderr),
+        ):
+            code = guard.stop("claude", {})
+        self.assertEqual(code, 0)
+        self.assertFalse(counter.exists())
+
+    def test_manual_verify_clears_counter_on_pass_and_preserves_on_fail(self):
+        counter = Path(tempfile.gettempdir()) / self.counter_name()
+
+        counter.write_text("2", encoding="utf-8")
+        self.set_verify(f'"{sys.executable}" -c "import sys; sys.exit(1)"')
+        fail_res = self.run_verify_mode()
+        self.assertEqual(fail_res.returncode, 1)
+        self.assertTrue(counter.exists())
+        self.assertEqual(counter.read_text(encoding="utf-8"), "2")
+
+        self.set_verify(f'"{sys.executable}" -c "print(\'ok\')"')
+        pass_res = self.run_verify_mode()
+        self.assertEqual(pass_res.returncode, 0)
+        self.assertFalse(counter.exists())
+
+    def test_stop_ignores_oserror_on_counter_write_and_unlink(self):
+        counter = self.tmp / "ro.count"
+        counter.write_text("1", encoding="utf-8")
+        stderr = io.StringIO()
+        with (
+            mock.patch.object(guard, "has_changes", return_value=True),
+            mock.patch.object(guard, "load_verify", return_value="pytest"),
+            mock.patch.object(guard, "failure_counter", return_value=counter),
+            mock.patch.object(
+                guard,
+                "run_verify",
+                return_value=subprocess.CompletedProcess("pytest", 1, "", "boom"),
+            ),
+            mock.patch.object(
+                Path, "write_text", side_effect=PermissionError("read-only")
+            ),
+            mock.patch.object(sys, "stderr", stderr),
+        ):
+            code_fail = guard.stop("claude", {})
+        self.assertEqual(code_fail, 2)
+        self.assertIn("boom", stderr.getvalue())
+
+        with (
+            mock.patch.object(guard, "has_changes", return_value=True),
+            mock.patch.object(guard, "load_verify", return_value="pytest"),
+            mock.patch.object(guard, "failure_counter", return_value=counter),
+            mock.patch.object(
+                guard,
+                "run_verify",
+                return_value=subprocess.CompletedProcess("pytest", 0, "ok", ""),
+            ),
+            mock.patch.object(Path, "unlink", side_effect=PermissionError("read-only")),
+        ):
+            code_pass = guard.stop("claude", {})
+        self.assertEqual(code_pass, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

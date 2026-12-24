@@ -46,6 +46,8 @@ SKIP_DIRS = {
 SKILL_NAME = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 SKILL_MIRRORS = (".agents/skills", ".claude/skills")  # Codex/Antigravity e Claude Code
 HOOK_CONFIGS = (".claude/settings.json", ".codex/hooks.json", ".agents/hooks.json")
+GEMINI_CONFIG = ".gemini/settings.json"
+GUARD_DEST = ".agents/ideias/guard.py"
 
 
 def read_utf8(
@@ -221,6 +223,115 @@ def last_commit_date(root: Path) -> str | None:
     return git(root, "log", "-1", "--format=%cs")
 
 
+def _entries_invoke_guard(entries: object) -> bool:
+    if not isinstance(entries, list):
+        return False
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        cmd = entry.get("command")
+        if isinstance(cmd, str) and GUARD_DEST in cmd.replace("\\", "/"):
+            return True
+        nested = entry.get("hooks")
+        if isinstance(nested, list):
+            for sub in nested:
+                if not isinstance(sub, dict):
+                    continue
+                sub_cmd = sub.get("command")
+                if isinstance(sub_cmd, str) and GUARD_DEST in sub_cmd.replace(
+                    "\\", "/"
+                ):
+                    return True
+    return False
+
+
+def _hook_wiring(rel: str, data: dict) -> tuple[bool, bool]:
+    if rel == ".agents/hooks.json":
+        has_pre = any(
+            isinstance(group, dict) and _entries_invoke_guard(group.get("PreToolUse"))
+            for group in data.values()
+        )
+        has_stop = any(
+            isinstance(group, dict) and _entries_invoke_guard(group.get("Stop"))
+            for group in data.values()
+        )
+        return has_pre, has_stop
+    hooks = data.get("hooks")
+    if not isinstance(hooks, dict):
+        return False, False
+    return (
+        _entries_invoke_guard(hooks.get("PreToolUse")),
+        _entries_invoke_guard(hooks.get("Stop")),
+    )
+
+
+def check_agent_configs(
+    root: Path,
+    found: list[tuple[str, str]],
+    seen_errors: set[str] | None = None,
+) -> bool:
+    """Valida configs JSON de hooks e Gemini presentes. Retorna True se houver hook Stop ligado ao guard.py."""
+    has_wired_stop = False
+    for rel in HOOK_CONFIGS:
+        path = root / rel
+        if not path.is_file():
+            continue
+        raw = read_utf8(path, root, found, seen_errors)
+        if raw is None:
+            continue
+        try:
+            data = json.loads(raw)
+        except ValueError as err:
+            found.append(("FAIL", f"{rel}: JSON inválido ({err})"))
+            continue
+        if not isinstance(data, dict):
+            found.append(("FAIL", f"{rel}: JSON deve ser um objeto ({{...}})"))
+            continue
+        has_pre, has_stop = _hook_wiring(rel, data)
+        if has_stop:
+            has_wired_stop = True
+        missing = []
+        if not has_pre:
+            missing.append("PreToolUse")
+        if not has_stop:
+            missing.append("Stop")
+        if missing:
+            found.append(
+                (
+                    "WARN",
+                    f"{rel}: hook(s) {' e '.join(missing)} sem '{GUARD_DEST}'; execute init.py --force ou configure manualmente",
+                )
+            )
+
+    gemini_path = root / GEMINI_CONFIG
+    if gemini_path.is_file():
+        raw = read_utf8(gemini_path, root, found, seen_errors)
+        if raw is not None:
+            try:
+                data = json.loads(raw)
+            except ValueError as err:
+                found.append(("FAIL", f"{GEMINI_CONFIG}: JSON inválido ({err})"))
+            else:
+                if not isinstance(data, dict):
+                    found.append(
+                        ("FAIL", f"{GEMINI_CONFIG}: JSON deve ser um objeto ({{...}})")
+                    )
+                else:
+                    ctx = data.get("context")
+                    file_name = ctx.get("fileName") if isinstance(ctx, dict) else None
+                    has_agents = file_name == "AGENTS.md" or (
+                        isinstance(file_name, list) and "AGENTS.md" in file_name
+                    )
+                    if not has_agents:
+                        found.append(
+                            (
+                                "WARN",
+                                f"{GEMINI_CONFIG}: 'context.fileName' não inclui 'AGENTS.md'; adicione 'AGENTS.md' ou execute init.py --force",
+                            )
+                        )
+    return has_wired_stop
+
+
 def check(root: Path, template: bool = False) -> list[tuple[str, str]]:
     found: list[tuple[str, str]] = []
     seen_errors: set[str] = set()
@@ -323,6 +434,7 @@ def check(root: Path, template: bool = False) -> list[tuple[str, str]]:
             found.append(
                 ("WARN", ".gitignore: não ignora .env (risco de versionar segredo)")
             )
+    has_wired_stop = check_agent_configs(root, found, seen_errors)
     config = root / ".agents" / "ideias.json"
     if config.is_file():
         raw = read_utf8(config, root, found, seen_errors)
@@ -346,7 +458,7 @@ def check(root: Path, template: bool = False) -> list[tuple[str, str]]:
                             )
                         )
                     elif not template and not verify.strip():
-                        if any((root / rel).is_file() for rel in HOOK_CONFIGS):
+                        if has_wired_stop:
                             found.append(
                                 (
                                     "WARN",

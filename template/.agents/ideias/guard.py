@@ -10,6 +10,7 @@ Bloqueia: leitura de .env* (exceto .env.example/.sample/.template), git push --f
 git reset --hard e git clean -f. Só biblioteca padrão.
 """
 
+import contextlib
 import hashlib
 import io
 import json
@@ -950,6 +951,16 @@ def _read_failure_count(counter: Path) -> int:
     return int(raw) if raw.isdigit() else 0
 
 
+def _clear_failure_count(counter: Path) -> None:
+    with contextlib.suppress(OSError):
+        counter.unlink(missing_ok=True)
+
+
+def _write_failure_count(counter: Path, failures: int) -> None:
+    with contextlib.suppress(OSError):
+        counter.write_text(str(failures), encoding="utf-8")
+
+
 def _handle_stop_failure(
     agent: str,
     counter: Path,
@@ -959,15 +970,17 @@ def _handle_stop_failure(
 ) -> int:
     failures = prior_failures + 1
     if failures >= MAX_STOP_FAILURES:
-        counter.unlink(missing_ok=True)
+        _clear_failure_count(counter)
         print(f"ideias guard: {limit_message}", file=sys.stderr)
         return 0
-    counter.write_text(str(failures), encoding="utf-8")
+    _write_failure_count(counter, failures)
     return block(agent, block_reason)
 
 
 def stop(agent: str, event: dict) -> int:
+    counter = failure_counter()
     if not has_changes():
+        _clear_failure_count(counter)
         return 0
     config_error = None
     verify = ""
@@ -975,9 +988,8 @@ def stop(agent: str, event: dict) -> int:
         verify = load_verify()
     except ValueError as err:
         config_error = str(err)
-    counter = failure_counter()
     if not config_error and not verify:
-        counter.unlink(missing_ok=True)
+        _clear_failure_count(counter)
         return 0
     prior_failures = _read_failure_count(counter)
     if event.get("stop_hook_active"):
@@ -993,6 +1005,7 @@ def stop(agent: str, event: dict) -> int:
     try:
         result = run_verify(verify)
     except subprocess.TimeoutExpired:
+        _clear_failure_count(counter)
         minutes = VERIFY_TIMEOUT_SECONDS // 60
         print(
             f"ideias guard: `{verify}` passou de {minutes} min; registre NOT_RUN no STATE.md.",
@@ -1000,7 +1013,7 @@ def stop(agent: str, event: dict) -> int:
         )
         return 0
     if result.returncode == 0:
-        counter.unlink(missing_ok=True)
+        _clear_failure_count(counter)
         return 0
     tail = "\n".join((result.stdout + result.stderr).strip().splitlines()[-30:])
     detail = f"\n{tail}" if tail else ""
@@ -1036,7 +1049,10 @@ def main(argv: list[str]) -> int:
             print('NOT_RUN: defina "verify" em .agents/ideias.json')
             return 1
         print(f"$ {verify}", flush=True)
-        return subprocess.run(verify, shell=True, cwd=ROOT, check=False).returncode
+        rc = subprocess.run(verify, shell=True, cwd=ROOT, check=False).returncode
+        if rc == 0:
+            _clear_failure_count(failure_counter())
+        return rc
     if mode not in ("pre", "stop"):
         print(__doc__.strip(), file=sys.stderr)
         return 1  # erro de uso não bloqueia (2 bloquearia a ferramenta)
