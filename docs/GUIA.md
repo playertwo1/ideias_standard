@@ -76,7 +76,7 @@ O objetivo é o máximo de sinal por token sem perder correção.
 2. **Proponha um diff** antes de mover: o que entra, o que muda de lugar, o que vira histórico. Arquivos do projeto (código, decisões humanas, docs autorais) não são sobrescritos; o kit só sugere.
 3. **Corte redundância**: uma regra em um só lugar (gates na skill `fechar-entrega`, regras no `AGENTS`, estado no `STATE`); fases fechadas saem do roadmap para `docs/arquivo/`; repetidos viram link.
 4. **Preserve**: mova com `git mv`, corrija links relativos, não reescreva histórico, não apague evidência de aceite.
-5. **Verifique**: `python scripts/init.py <projeto> --force` traz skills, hooks e checker sem sobrescrever nada; `python .agents/ideias/check.py .` limpo (inclui links); `verify` em `.agents/ideias.json` rodando os testes do projeto.
+5. **Verifique**: `python scripts/init.py <projeto> --force` traz skills, hooks e checker sem sobrescrever docs do projeto, mescla com segurança os configs JSON de agentes existentes (`.claude/settings.json`, `.codex/hooks.json`, `.agents/hooks.json` e `.gemini/settings.json`) e avisa quando algum arquivo exigir mesclagem manual; `python .agents/ideias/check.py .` limpo (inclui links, hooks e pontes); `verify` em `.agents/ideias.json` rodando os testes do projeto.
 
 ## 8. Segurança e limites
 

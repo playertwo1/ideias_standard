@@ -44,6 +44,8 @@ MINIMAL = {
     GUARD_DEST,
 }
 HOOK_CONFIGS = {".claude/settings.json", ".codex/hooks.json", ".agents/hooks.json"}
+GEMINI_CONFIG = ".gemini/settings.json"
+MERGEABLE_CONFIGS = HOOK_CONFIGS | {GEMINI_CONFIG}
 PLACEHOLDER = re.compile(r"\{\{[^{}\n]*\}\}")
 DOC_ALIASES: dict[str, tuple[str, ...]] = {
     "PROJECT.md": ("PRODUCT.md",),
@@ -219,6 +221,211 @@ def stamp_version(path: Path) -> None:
         )
 
 
+def _entries_invoke_guard(entries: object) -> bool:
+    if not isinstance(entries, list):
+        return False
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        cmd = entry.get("command")
+        if isinstance(cmd, str) and GUARD_DEST in cmd.replace("\\", "/"):
+            return True
+        nested = entry.get("hooks")
+        if isinstance(nested, list):
+            for sub in nested:
+                if not isinstance(sub, dict):
+                    continue
+                sub_cmd = sub.get("command")
+                if isinstance(sub_cmd, str) and GUARD_DEST in sub_cmd.replace(
+                    "\\", "/"
+                ):
+                    return True
+    return False
+
+
+def _merge_hooks_container(
+    existing: dict, template_hooks: dict, field_label: str
+) -> bool:
+    hooks = existing.get("hooks")
+    if hooks is None:
+        if "hooks" in existing:
+            raise ValueError(f'campo "{field_label}" deve ser um objeto JSON')
+        hooks = {}
+        existing["hooks"] = hooks
+    elif not isinstance(hooks, dict):
+        raise ValueError(f'campo "{field_label}" deve ser um objeto JSON')
+
+    changed = False
+    for event_name in ("PreToolUse", "Stop"):
+        tmpl_entries = template_hooks.get(event_name)
+        if not isinstance(tmpl_entries, list):
+            continue
+        cur_entries = hooks.get(event_name)
+        if cur_entries is None:
+            if event_name in hooks:
+                raise ValueError(
+                    f'campo "{field_label}.{event_name}" deve ser uma lista'
+                )
+            hooks[event_name] = list(tmpl_entries)
+            changed = True
+            continue
+        if not isinstance(cur_entries, list):
+            raise TypeError(f'campo "{field_label}.{event_name}" deve ser uma lista')
+        if not _entries_invoke_guard(cur_entries):
+            cur_entries.extend(tmpl_entries)
+            changed = True
+    return changed
+
+
+def _merge_claude_settings(existing: dict, template_data: dict) -> bool:
+    changed = False
+    tmpl_deny = template_data.get("permissions", {}).get("deny", [])
+    perms = existing.get("permissions")
+    if perms is None:
+        if "permissions" in existing:
+            raise ValueError('campo "permissions" deve ser um objeto JSON')
+        perms = {}
+        existing["permissions"] = perms
+    elif not isinstance(perms, dict):
+        raise ValueError('campo "permissions" deve ser um objeto JSON')
+
+    deny = perms.get("deny")
+    if deny is None:
+        if "deny" in perms:
+            raise ValueError('campo "permissions.deny" deve ser uma lista')
+        deny = []
+        perms["deny"] = deny
+    elif not isinstance(deny, list):
+        raise ValueError('campo "permissions.deny" deve ser uma lista')
+
+    for rule in tmpl_deny:
+        if rule not in deny:
+            deny.append(rule)
+            changed = True
+
+    if _merge_hooks_container(existing, template_data.get("hooks", {}), "hooks"):
+        changed = True
+    return changed
+
+
+def _merge_codex_hooks(existing: dict, template_data: dict) -> bool:
+    return _merge_hooks_container(existing, template_data.get("hooks", {}), "hooks")
+
+
+def _merge_antigravity_hooks(existing: dict, template_data: dict) -> bool:
+    tmpl_group = template_data.get("ideias-guard", {})
+    changed = False
+    for event_name in ("PreToolUse", "Stop"):
+        tmpl_entries = tmpl_group.get(event_name)
+        if not isinstance(tmpl_entries, list):
+            continue
+        already_wired = any(
+            isinstance(group, dict) and _entries_invoke_guard(group.get(event_name))
+            for group in existing.values()
+        )
+        if already_wired:
+            continue
+        group = existing.get("ideias-guard")
+        if group is None:
+            if "ideias-guard" in existing:
+                raise ValueError('campo "ideias-guard" deve ser um objeto JSON')
+            group = {}
+            existing["ideias-guard"] = group
+        elif not isinstance(group, dict):
+            raise ValueError('campo "ideias-guard" deve ser um objeto JSON')
+        cur_entries = group.get(event_name)
+        if cur_entries is None:
+            if event_name in group:
+                raise ValueError(
+                    f'campo "ideias-guard.{event_name}" deve ser uma lista'
+                )
+            group[event_name] = list(tmpl_entries)
+            changed = True
+        elif not isinstance(cur_entries, list):
+            raise ValueError(f'campo "ideias-guard.{event_name}" deve ser uma lista')
+        else:
+            cur_entries.extend(tmpl_entries)
+            changed = True
+    return changed
+
+
+def _merge_gemini_settings(existing: dict, template_data: dict) -> bool:
+    del template_data
+    ctx = existing.get("context")
+    if ctx is None:
+        if "context" in existing:
+            raise ValueError('campo "context" deve ser um objeto JSON')
+        existing["context"] = {"fileName": ["AGENTS.md"]}
+        return True
+    if not isinstance(ctx, dict):
+        raise TypeError('campo "context" deve ser um objeto JSON')
+
+    file_name = ctx.get("fileName")
+    if file_name is None:
+        if "fileName" in ctx:
+            raise ValueError('campo "context.fileName" deve ser string ou lista')
+        ctx["fileName"] = ["AGENTS.md"]
+        return True
+    if isinstance(file_name, str):
+        if file_name == "AGENTS.md":
+            return False
+        ctx["fileName"] = (
+            [file_name, "AGENTS.md"] if file_name.strip() else ["AGENTS.md"]
+        )
+        return True
+    if isinstance(file_name, list):
+        if not all(isinstance(item, str) for item in file_name):
+            raise ValueError('campo "context.fileName" deve conter apenas strings')
+        if "AGENTS.md" in file_name:
+            return False
+        file_name.append("AGENTS.md")
+        return True
+    raise ValueError('campo "context.fileName" deve ser string ou lista')
+
+
+def merge_agent_config(
+    rel: str, target: Path, template_bytes: bytes
+) -> tuple[str, str | None]:
+    """Mescla entradas do kit num config JSON de agente existente sem sobrescrever chaves do usuário.
+
+    Retorna ("merged", None), ("kept", None) ou ("failed", motivo).
+    """
+    try:
+        raw = target.read_text(encoding="utf-8")
+    except UnicodeDecodeError:
+        return "failed", "arquivo não está em UTF-8"
+    except OSError as err:
+        return "failed", err.strerror or str(err)
+    try:
+        existing = json.loads(raw)
+    except json.JSONDecodeError as err:
+        return (
+            "failed",
+            f"JSON inválido ({err.msg}, linha {err.lineno}, coluna {err.colno})",
+        )
+    if not isinstance(existing, dict):
+        return "failed", "JSON deve ser um objeto ({...})"
+
+    template_data = json.loads(template_bytes.decode("utf-8"))
+    mergers = {
+        ".claude/settings.json": _merge_claude_settings,
+        ".codex/hooks.json": _merge_codex_hooks,
+        ".agents/hooks.json": _merge_antigravity_hooks,
+        GEMINI_CONFIG: _merge_gemini_settings,
+    }
+    try:
+        changed = mergers[rel](existing, template_data)
+    except (TypeError, ValueError) as err:
+        return "failed", str(err)
+
+    if not changed:
+        return "kept", None
+    target.write_text(
+        json.dumps(existing, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
+    return "merged", None
+
+
 def init_project(
     dest: Path,
     name: str | None = None,
@@ -227,6 +434,8 @@ def init_project(
     minimal: bool = False,
     updated: list[str] | None = None,
     with_design: bool = False,
+    merged: list[str] | None = None,
+    merge_warnings: list[tuple[str, str]] | None = None,
 ) -> list[str]:
     """Cria os arquivos do template em dest. Nunca sobrescreve arquivos do projeto: devolve os que foram mantidos."""
     if dest.exists() and not dest.is_dir():
@@ -264,6 +473,17 @@ def init_project(
                 if updated is not None:
                     updated.append(rel)
                 continue
+            elif rel in MERGEABLE_CONFIGS:
+                adapted = adapt(
+                    rel, data, project_name, minimal=minimal, vision_doc=vision_doc
+                )
+                status, reason = merge_agent_config(rel, target, adapted)
+                if status == "merged":
+                    if merged is not None:
+                        merged.append(rel)
+                    continue
+                if status == "failed" and merge_warnings is not None and reason:
+                    merge_warnings.append((rel, reason))
             kept.append(rel)
             continue
         alias = existing_doc_alias(dest, rel)
@@ -319,6 +539,8 @@ def main(argv: list[str]) -> int:
         return 2 if e.code != 0 else 0
 
     updated: list[str] = []
+    merged: list[str] = []
+    merge_warnings: list[tuple[str, str]] = []
     try:
         kept = init_project(
             args.dest,
@@ -328,6 +550,8 @@ def main(argv: list[str]) -> int:
             minimal=args.minimal,
             updated=updated,
             with_design=args.with_design,
+            merged=merged,
+            merge_warnings=merge_warnings,
         )
     except (URLError, TimeoutError) as err:
         if isinstance(err, HTTPError):
@@ -367,8 +591,14 @@ def main(argv: list[str]) -> int:
     print(f"PASS: projeto inicializado em {args.dest.resolve()} (kit {KIT_VERSION})")
     for rel in sorted(updated):
         print(f"atualizado (kit): {rel}")
+    for rel in sorted(merged):
+        print(f"mesclado (config): {rel}")
     for rel in kept:
         print(f"mantido (já existia): {rel}")
+    for rel, reason in merge_warnings:
+        print(
+            f"aviso: {rel} não pôde ser mesclado automaticamente ({reason}); arquivo mantido intacto"
+        )
     pending = pending_placeholder_files(args.dest)
     check_cmd = format_check_command(args.dest)
     steps: list[str] = []
@@ -376,6 +606,9 @@ def main(argv: list[str]) -> int:
         steps.append(f"preencha {format_file_list(pending)}")
     if not has_verify_command(args.dest):
         steps.append(f'defina "verify" em {CONFIG}')
+    if merge_warnings:
+        failed_files = [rel for rel, _ in merge_warnings]
+        steps.append(f"mescle manualmente {format_file_list(failed_files)}")
     if steps:
         print(f"Próximo passo: {', '.join(steps)} e confira com: {check_cmd}")
     else:

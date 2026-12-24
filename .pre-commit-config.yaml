@@ -10,7 +10,7 @@ repos:
         name: mypy
         entry: mypy . template/.agents/ideias/guard.py
         language: python
-        additional_dependencies: [mypy]
+        additional_dependencies: [mypy==2.4.1]
         files: (\.py$|pyproject\.toml$)
         pass_filenames: false
       - id: check-examples

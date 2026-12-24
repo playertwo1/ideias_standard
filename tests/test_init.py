@@ -483,6 +483,187 @@ class InitTest(unittest.TestCase):
                 self.assertEqual(check.broken_links(dest), [])
                 self.assertEqual(check.check(dest, template=True), [])
 
+    def test_force_merges_existing_agent_configs_non_destructively_and_idempotently(
+        self,
+    ):
+        dest = self.tmp / "adotar_existente"
+        (dest / ".claude").mkdir(parents=True)
+        (dest / ".codex").mkdir(parents=True)
+        (dest / ".agents").mkdir(parents=True)
+        (dest / ".gemini").mkdir(parents=True)
+
+        (dest / ".claude/settings.json").write_text(
+            json.dumps(
+                {
+                    "customFlag": True,
+                    "permissions": {
+                        "allow": ["Read(*)"],
+                        "deny": ["Read(./.env)", "Read(./secrets.txt)"],
+                    },
+                    "hooks": {
+                        "PreToolUse": [
+                            {
+                                "matcher": "Write",
+                                "hooks": [
+                                    {"type": "command", "command": "echo user-hook"}
+                                ],
+                            }
+                        ]
+                    },
+                },
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
+        (dest / ".codex/hooks.json").write_text(
+            json.dumps({"owner": "team", "hooks": {"Stop": []}}, indent=2),
+            encoding="utf-8",
+        )
+        (dest / ".agents/hooks.json").write_text(
+            json.dumps(
+                {
+                    "custom-group": {
+                        "PreToolUse": [
+                            {
+                                "matcher": ".*",
+                                "hooks": [{"type": "command", "command": "echo keep"}],
+                            }
+                        ]
+                    }
+                },
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
+        (dest / ".gemini/settings.json").write_text(
+            json.dumps(
+                {"theme": "dark", "context": {"fileName": "GEMINI.md"}}, indent=2
+            ),
+            encoding="utf-8",
+        )
+
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = init.main([str(dest), "--force"])
+        self.assertEqual(code, 0)
+        stdout = out.getvalue()
+        for rel in (
+            ".agents/hooks.json",
+            ".claude/settings.json",
+            ".codex/hooks.json",
+            ".gemini/settings.json",
+        ):
+            self.assertIn(f"mesclado (config): {rel}", stdout)
+            self.assertNotIn(f"mantido (já existia): {rel}", stdout)
+
+        claude = json.loads((dest / ".claude/settings.json").read_text("utf-8"))
+        self.assertTrue(claude["customFlag"])
+        self.assertEqual(claude["permissions"]["allow"], ["Read(*)"])
+        self.assertIn("Read(./secrets.txt)", claude["permissions"]["deny"])
+        self.assertEqual(claude["permissions"]["deny"].count("Read(./.env)"), 1)
+        self.assertIn("Bash(git reset --hard *)", claude["permissions"]["deny"])
+        self.assertEqual(len(claude["hooks"]["PreToolUse"]), 2)
+        self.assertEqual(len(claude["hooks"]["Stop"]), 1)
+
+        codex = json.loads((dest / ".codex/hooks.json").read_text("utf-8"))
+        self.assertEqual(codex["owner"], "team")
+        self.assertEqual(len(codex["hooks"]["PreToolUse"]), 1)
+        self.assertEqual(len(codex["hooks"]["Stop"]), 1)
+
+        anti = json.loads((dest / ".agents/hooks.json").read_text("utf-8"))
+        self.assertIn("custom-group", anti)
+        self.assertIn("ideias-guard", anti)
+        self.assertEqual(len(anti["ideias-guard"]["PreToolUse"]), 1)
+        self.assertEqual(len(anti["ideias-guard"]["Stop"]), 1)
+
+        gemini = json.loads((dest / ".gemini/settings.json").read_text("utf-8"))
+        self.assertEqual(gemini["theme"], "dark")
+        self.assertEqual(gemini["context"]["fileName"], ["GEMINI.md", "AGENTS.md"])
+
+        self.assertEqual(check.check(dest, template=True), [])
+
+        # Second --force is idempotent and leaves configs untouched
+        snapshots = {
+            rel: (dest / rel).read_text(encoding="utf-8")
+            for rel in (
+                ".claude/settings.json",
+                ".codex/hooks.json",
+                ".agents/hooks.json",
+                ".gemini/settings.json",
+            )
+        }
+        out2 = io.StringIO()
+        with contextlib.redirect_stdout(out2):
+            code2 = init.main([str(dest), "--force"])
+        self.assertEqual(code2, 0)
+        self.assertNotIn("mesclado (config):", out2.getvalue())
+        for rel, before in snapshots.items():
+            self.assertEqual((dest / rel).read_text(encoding="utf-8"), before)
+            self.assertIn(f"mantido (já existia): {rel}", out2.getvalue())
+
+    def test_force_merge_adapts_python_command_on_windows(self):
+        dest = self.tmp / "win_merge"
+        (dest / ".claude").mkdir(parents=True)
+        (dest / ".claude/settings.json").write_text('{"custom": 1}\n', encoding="utf-8")
+        with mock.patch.object(init.os, "name", "nt"):
+            merged: list[str] = []
+            init.init_project(dest, force=True, merged=merged)
+        self.assertIn(".claude/settings.json", merged)
+        raw = (dest / ".claude/settings.json").read_text(encoding="utf-8")
+        self.assertIn('"python ', raw)
+        self.assertNotIn('"python3 ', raw)
+
+    def test_force_warns_and_preserves_malformed_or_incompatible_agent_configs(self):
+        dest = self.tmp / "malformed_configs"
+        (dest / ".claude").mkdir(parents=True)
+        (dest / ".gemini").mkdir(parents=True)
+        bad_claude = "{\n  // comentario\n  broken\n}\n"
+        bad_gemini = json.dumps({"context": {"fileName": 123}})
+        (dest / ".claude/settings.json").write_text(bad_claude, encoding="utf-8")
+        (dest / ".gemini/settings.json").write_text(bad_gemini, encoding="utf-8")
+
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = init.main([str(dest), "--force"])
+        self.assertEqual(code, 0)
+        stdout = out.getvalue()
+        self.assertEqual(
+            (dest / ".claude/settings.json").read_text(encoding="utf-8"), bad_claude
+        )
+        self.assertEqual(
+            (dest / ".gemini/settings.json").read_text(encoding="utf-8"), bad_gemini
+        )
+        self.assertIn(
+            "aviso: .claude/settings.json não pôde ser mesclado",
+            stdout,
+        )
+        self.assertIn(
+            "aviso: .gemini/settings.json não pôde ser mesclado",
+            stdout,
+        )
+        next_line = next(
+            line for line in stdout.splitlines() if line.startswith("Próximo passo:")
+        )
+        self.assertIn("mescle manualmente", next_line)
+        self.assertIn(".claude/settings.json", next_line)
+        self.assertIn(".gemini/settings.json", next_line)
+
+    def test_minimal_force_skips_hooks_but_merges_existing_gemini_settings(self):
+        dest = self.tmp / "minimal_gemini"
+        (dest / ".gemini").mkdir(parents=True)
+        (dest / ".gemini/settings.json").write_text(
+            json.dumps({"context": {"fileName": ["GEMINI.md"]}}), encoding="utf-8"
+        )
+        merged: list[str] = []
+        init.init_project(dest, force=True, minimal=True, merged=merged)
+        self.assertEqual(merged, [".gemini/settings.json"])
+        self.assertFalse((dest / ".claude").exists())
+        self.assertFalse((dest / ".codex").exists())
+        self.assertFalse((dest / ".agents/hooks.json").exists())
+        gemini = json.loads((dest / ".gemini/settings.json").read_text("utf-8"))
+        self.assertEqual(gemini["context"]["fileName"], ["GEMINI.md", "AGENTS.md"])
+        self.assertEqual(check.check(dest, template=True), [])
+
 
 if __name__ == "__main__":
     unittest.main()

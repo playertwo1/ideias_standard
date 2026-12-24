@@ -323,6 +323,14 @@ class CheckTest(unittest.TestCase):
         )
         (p / ".claude").mkdir(parents=True, exist_ok=True)
         (p / ".claude" / "settings.json").write_text("{}", encoding="utf-8")
+        unwired = messages(check.check(p))
+        self.assertIn("python .agents/ideias/guard.py verify", unwired)
+        self.assertNotIn("hook de fim", unwired)
+
+        shutil.copy(
+            ROOT / "template" / ".claude" / "settings.json",
+            p / ".claude" / "settings.json",
+        )
         with_hooks = messages(check.check(p))
         self.assertIn("hook de fim", with_hooks)
 
@@ -396,6 +404,69 @@ class CheckTest(unittest.TestCase):
         self.assertFalse(
             any("node_modules" in f.parts or "build" in f.parts for f in found_files)
         )
+
+    def test_agent_configs_fail_on_invalid_json_non_object_or_non_utf8(self):
+        p = self.copy("examples/command")
+        for rel in (
+            ".claude/settings.json",
+            ".codex/hooks.json",
+            ".agents/hooks.json",
+            ".gemini/settings.json",
+        ):
+            target = p / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            for label, payload, expected in (
+                ("malformed_json", b"{quebrado", "JSON inválido"),
+                ("non_object", b"[]", "objeto"),
+                ("non_utf8", b"\xff\xfe", "UTF-8"),
+            ):
+                with self.subTest(config=rel, case=label):
+                    target.write_bytes(payload)
+                    try:
+                        found = check.check(p)
+                        self.assertEqual(levels(found), ["FAIL"])
+                        self.assertIn(rel, messages(found))
+                        self.assertIn(expected, messages(found))
+                        self.assertEqual(check.main([str(p)]), 1)
+                    finally:
+                        target.unlink(missing_ok=True)
+
+    def test_agent_configs_warn_when_hooks_or_gemini_context_unwired(self):
+        p = self.copy("examples/command")
+        for rel in (
+            ".claude/settings.json",
+            ".codex/hooks.json",
+            ".agents/hooks.json",
+        ):
+            target = p / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text("{}", encoding="utf-8")
+        (p / ".gemini").mkdir(parents=True, exist_ok=True)
+        (p / ".gemini/settings.json").write_text(
+            json.dumps({"context": {"fileName": ["GEMINI.md"]}}), encoding="utf-8"
+        )
+
+        found = check.check(p)
+        self.assertEqual(levels(found), ["WARN", "WARN", "WARN", "WARN"])
+        msgs = messages(found)
+        for rel in (
+            ".claude/settings.json",
+            ".codex/hooks.json",
+            ".agents/hooks.json",
+        ):
+            self.assertIn(rel, msgs)
+            self.assertIn(".agents/ideias/guard.py", msgs)
+        self.assertIn(".gemini/settings.json", msgs)
+        self.assertIn("AGENTS.md", msgs)
+        self.assertEqual(check.main([str(p), "--strict"]), 1)
+
+    def test_gemini_string_file_name_agents_md_passes(self):
+        p = self.copy("examples/command")
+        (p / ".gemini").mkdir(parents=True, exist_ok=True)
+        (p / ".gemini/settings.json").write_text(
+            json.dumps({"context": {"fileName": "AGENTS.md"}}), encoding="utf-8"
+        )
+        self.assertEqual(check.check(p), [])
 
 
 if __name__ == "__main__":
