@@ -2,7 +2,7 @@
 """Inicializa (ou atualiza) um projeto com o template do Ideias Standard.
 
 Uso:
-  python scripts/init.py <destino> [--name "Nome do Projeto"] [--minimal] [--with-design] [--force]
+  python scripts/init.py <destino> [--name "Nome do Projeto"] [--minimal] [--with-design] [--force] [--verbose]
 
 Execução remota direta (sem clonar; baixa a versão fixa do kit, não a main):
   curl -sSL https://raw.githubusercontent.com/playertwo1/ideias_standard/v1.6.0/scripts/init.py | python3 - meu-projeto
@@ -46,7 +46,18 @@ MINIMAL = {
 HOOK_CONFIGS = {".claude/settings.json", ".codex/hooks.json", ".agents/hooks.json"}
 GEMINI_CONFIG = ".gemini/settings.json"
 MERGEABLE_CONFIGS = HOOK_CONFIGS | {GEMINI_CONFIG}
-PLACEHOLDER = re.compile(r"\{\{[^{}\n]*\}\}")
+PLACEHOLDER = re.compile(r"(?<!\$)\{\{[^{}\n]*\}\}")
+TEMPLATE_CODE_PLACEHOLDERS = frozenset(
+    {
+        "{{instalar}}",
+        "{{rodar}}",
+        "{{lint + tipos + testes + build}}",
+        "{{comando}}",
+    }
+)
+IGNORE_PLACEHOLDER = re.compile(r"<!--\s*ideias:ignore-placeholder\s*-->")
+IGNORE_LINK = re.compile(r"<!--\s*ideias:ignore-link\s*-->")
+FENCE_OPEN = re.compile(r"^(`{3,}|~{3,})(.*)$")
 DOC_ALIASES: dict[str, tuple[str, ...]] = {
     "PROJECT.md": ("PRODUCT.md",),
 }
@@ -150,6 +161,130 @@ def adapt(
     return data
 
 
+def _open_fence(stripped: str) -> tuple[str, int] | None:
+    match = FENCE_OPEN.match(stripped)
+    if not match:
+        return None
+    marker, info = match.group(1), match.group(2)
+    if marker[0] == "`" and "`" in info:
+        return None
+    return marker[0], len(marker)
+
+
+def _is_closing_fence(stripped: str, fence_char: str, fence_len: int) -> bool:
+    if not stripped.startswith(fence_char * fence_len):
+        return False
+    rest = stripped.lstrip(fence_char)
+    return not rest.strip()
+
+
+def _split_inline_code(line: str) -> list[tuple[bool, str]]:
+    """Divide uma linha Markdown em segmentos (is_code, text), respeitando crases simples e múltiplas."""
+    segments: list[tuple[bool, str]] = []
+    prose_start = 0
+    i = 0
+    n = len(line)
+    while i < n:
+        if line[i] == "\\" and i + 1 < n and line[i + 1] == "`":
+            i += 2
+            continue
+        if line[i] != "`":
+            i += 1
+            continue
+        run_end = i
+        while run_end < n and line[run_end] == "`":
+            run_end += 1
+        tick_len = run_end - i
+        search = run_end
+        close_start = -1
+        while search < n:
+            pos = line.find("`", search)
+            if pos == -1:
+                break
+            end = pos
+            while end < n and line[end] == "`":
+                end += 1
+            if end - pos == tick_len:
+                close_start = pos
+                break
+            search = end
+        if close_start != -1:
+            if prose_start < i:
+                segments.append((False, line[prose_start:i]))
+            segments.append((True, line[run_end:close_start]))
+            i = close_start + tick_len
+            prose_start = i
+        else:
+            i = run_end
+    if prose_start < n:
+        segments.append((False, line[prose_start:]))
+    return segments
+
+
+def _has_template_code_placeholder(text: str) -> bool:
+    return any(
+        match.group(0) in TEMPLATE_CODE_PLACEHOLDERS
+        for match in PLACEHOLDER.finditer(text)
+    )
+
+
+def _is_standalone_directive(line: str, pattern: re.Pattern[str]) -> bool:
+    return bool(pattern.fullmatch(line.strip()))
+
+
+def placeholder_lines(text: str) -> list[int]:
+    """Retorna números de linha (1-based) com placeholders não preenchidos, respeitando Markdown e diretivas."""
+    hits: list[int] = []
+    fence_char = ""
+    fence_len = 0
+    ignore_next = False
+
+    for idx, line in enumerate(text.splitlines(), start=1):
+        stripped = line.lstrip(" ")
+        indent = len(line) - len(stripped)
+
+        if fence_char:
+            if indent <= 3 and _is_closing_fence(stripped, fence_char, fence_len):
+                fence_char = ""
+                fence_len = 0
+                continue
+            if (
+                not ignore_next
+                and not IGNORE_PLACEHOLDER.search(line)
+                and _has_template_code_placeholder(line)
+            ):
+                hits.append(idx)
+            ignore_next = False
+            continue
+
+        opened = _open_fence(stripped) if indent <= 3 else None
+        if opened is not None:
+            fence_char, fence_len = opened
+            continue
+
+        if _is_standalone_directive(line, IGNORE_PLACEHOLDER):
+            ignore_next = True
+            continue
+        if _is_standalone_directive(line, IGNORE_LINK):
+            continue
+
+        if ignore_next:
+            ignore_next = False
+            continue
+
+        segments = _split_inline_code(line)
+        prose = "".join(seg for is_code, seg in segments if not is_code)
+        if IGNORE_PLACEHOLDER.search(prose):
+            continue
+
+        if PLACEHOLDER.search(prose) or any(
+            _has_template_code_placeholder(seg) for is_code, seg in segments if is_code
+        ):
+            hits.append(idx)
+
+    return hits
+
+
 def pending_placeholder_files(dest: Path) -> list[str]:
     pending: list[str] = []
     for rel in CHECKED_DOCS:
@@ -160,7 +295,7 @@ def pending_placeholder_files(dest: Path) -> list[str]:
             text = path.read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError):
             continue
-        if PLACEHOLDER.search(text):
+        if placeholder_lines(text):
             pending.append(rel)
     return pending
 
@@ -195,8 +330,8 @@ def format_check_command(dest: Path, cwd: Path | None = None) -> str:
     return f"python {checker} {target}"
 
 
-def stamp_version(path: Path) -> None:
-    """Atualiza kit_version num .agents/ideias.json existente, preservando o resto (ex.: verify)."""
+def _load_config(path: Path) -> dict:
+    """Lê e valida .agents/ideias.json (UTF-8, sintaxe JSON e objeto na raiz)."""
     try:
         raw = path.read_text(encoding="utf-8")
     except UnicodeDecodeError as err:
@@ -214,11 +349,22 @@ def stamp_version(path: Path) -> None:
         raise ValueError(  # noqa: TRY004
             f"{CONFIG} deve conter um objeto JSON ({{...}}). Corrija {path} e execute novamente com --force."
         )
+    return data
+
+
+def stamp_version(path: Path) -> bool:
+    """Atualiza kit_version num .agents/ideias.json existente, preservando o resto (ex.: verify).
+
+    Retorna True se o arquivo foi atualizado e False se já estava na versão atual.
+    """
+    data = _load_config(path)
     if data.get("kit_version") != KIT_VERSION:
         data["kit_version"] = KIT_VERSION
         path.write_text(
             json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
         )
+        return True
+    return False
 
 
 def _entries_invoke_guard(entries: object) -> bool:
@@ -436,6 +582,7 @@ def init_project(
     with_design: bool = False,
     merged: list[str] | None = None,
     merge_warnings: list[tuple[str, str]] | None = None,
+    created: list[str] | None = None,
 ) -> list[str]:
     """Cria os arquivos do template em dest. Nunca sobrescreve arquivos do projeto: devolve os que foram mantidos."""
     if dest.exists() and not dest.is_dir():
@@ -446,6 +593,10 @@ def init_project(
         raise ValueError(
             f"pasta de destino não está vazia: {dest}. Use --force para adicionar só os arquivos que faltam."
         )
+
+    config_path = dest / CONFIG
+    if config_path.exists():
+        _load_config(config_path)
 
     dest.mkdir(parents=True, exist_ok=True)
     project_name = (name or dest.resolve().name).encode("utf-8")
@@ -465,14 +616,16 @@ def init_project(
         target = dest / rel
         if target.exists():
             if rel == CONFIG:
-                stamp_version(target)
+                if stamp_version(target):
+                    if updated is not None:
+                        updated.append(rel)
+                    continue
             elif rel in KIT_MANAGED:
-                target.write_bytes(
-                    data
-                )  # scripts do kit (check.py e guard.py): sempre atualizam no --force
-                if updated is not None:
-                    updated.append(rel)
-                continue
+                if target.read_bytes() != data:
+                    target.write_bytes(data)
+                    if updated is not None:
+                        updated.append(rel)
+                    continue
             elif rel in MERGEABLE_CONFIGS:
                 adapted = adapt(
                     rel, data, project_name, minimal=minimal, vision_doc=vision_doc
@@ -494,6 +647,8 @@ def init_project(
         target.write_bytes(
             adapt(rel, data, project_name, minimal=minimal, vision_doc=vision_doc)
         )
+        if created is not None:
+            created.append(rel)
     return kept
 
 
@@ -532,12 +687,19 @@ def main(argv: list[str]) -> int:
         action="store_true",
         help="Permite destino não vazio; mantém arquivos do projeto e atualiza check.py, guard.py e kit_version",
     )
+    parser.add_argument(
+        "-v",
+        "--verbose",
+        action="store_true",
+        help="Lista também cada arquivo mantido inalterado no relatório final",
+    )
 
     try:
         args = parser.parse_args(argv)
     except SystemExit as e:
         return 2 if e.code != 0 else 0
 
+    created: list[str] = []
     updated: list[str] = []
     merged: list[str] = []
     merge_warnings: list[tuple[str, str]] = []
@@ -552,6 +714,7 @@ def main(argv: list[str]) -> int:
             with_design=args.with_design,
             merged=merged,
             merge_warnings=merge_warnings,
+            created=created,
         )
     except (URLError, TimeoutError) as err:
         if isinstance(err, HTTPError):
@@ -589,16 +752,25 @@ def main(argv: list[str]) -> int:
         return 1
 
     print(f"PASS: projeto inicializado em {args.dest.resolve()} (kit {KIT_VERSION})")
+    for rel in sorted(created):
+        print(f"criado: {rel}")
     for rel in sorted(updated):
         print(f"atualizado (kit): {rel}")
     for rel in sorted(merged):
         print(f"mesclado (config): {rel}")
-    for rel in kept:
-        print(f"mantido (já existia): {rel}")
     for rel, reason in merge_warnings:
         print(
             f"aviso: {rel} não pôde ser mesclado automaticamente ({reason}); arquivo mantido intacto"
         )
+    if kept:
+        if args.verbose:
+            for rel in sorted(kept):
+                print(f"mantido (já existia): {rel}")
+        else:
+            unit = "arquivo inalterado" if len(kept) == 1 else "arquivos inalterados"
+            print(
+                f"mantido (já existia): {len(kept)} {unit} (use --verbose para listar)"
+            )
     pending = pending_placeholder_files(args.dest)
     check_cmd = format_check_command(args.dest)
     steps: list[str] = []
