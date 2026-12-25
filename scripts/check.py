@@ -14,6 +14,7 @@ import re
 import subprocess
 import sys
 from pathlib import Path
+from urllib.parse import unquote
 
 # Cada item aceita nomes alternativos: projetos podem divergir (ex.: PRODUCT.md exigido por ferramenta de design).
 CORE = [
@@ -24,7 +25,18 @@ CORE = [
     ("STATE.md",),
 ]
 OPTIONAL = ["DESIGN.md"]  # conferido só se existir (projeto sem interface não tem)
-PLACEHOLDER = re.compile(r"\{\{[^{}\n]*\}\}")
+PLACEHOLDER = re.compile(r"(?<!\$)\{\{[^{}\n]*\}\}")
+TEMPLATE_CODE_PLACEHOLDERS = frozenset(
+    {
+        "{{instalar}}",
+        "{{rodar}}",
+        "{{lint + tipos + testes + build}}",
+        "{{comando}}",
+    }
+)
+IGNORE_PLACEHOLDER = re.compile(r"<!--\s*ideias:ignore-placeholder\s*-->")
+IGNORE_LINK = re.compile(r"<!--\s*ideias:ignore-link\s*-->")
+FENCE_OPEN = re.compile(r"^(`{3,}|~{3,})(.*)$")
 NEXT_ACTION = re.compile(
     r"^#+\s*(pr[oó]xima a[cç][aã]o|next action)", re.IGNORECASE | re.MULTILINE
 )
@@ -82,6 +94,130 @@ def markdown_files(root: Path):
     yield from sorted(paths)
 
 
+def _open_fence(stripped: str) -> tuple[str, int] | None:
+    match = FENCE_OPEN.match(stripped)
+    if not match:
+        return None
+    marker, info = match.group(1), match.group(2)
+    if marker[0] == "`" and "`" in info:
+        return None
+    return marker[0], len(marker)
+
+
+def _is_closing_fence(stripped: str, fence_char: str, fence_len: int) -> bool:
+    if not stripped.startswith(fence_char * fence_len):
+        return False
+    rest = stripped.lstrip(fence_char)
+    return not rest.strip()
+
+
+def _split_inline_code(line: str) -> list[tuple[bool, str]]:
+    """Divide uma linha Markdown em segmentos (is_code, text), respeitando crases simples e múltiplas."""
+    segments: list[tuple[bool, str]] = []
+    prose_start = 0
+    i = 0
+    n = len(line)
+    while i < n:
+        if line[i] == "\\" and i + 1 < n and line[i + 1] == "`":
+            i += 2
+            continue
+        if line[i] != "`":
+            i += 1
+            continue
+        run_end = i
+        while run_end < n and line[run_end] == "`":
+            run_end += 1
+        tick_len = run_end - i
+        search = run_end
+        close_start = -1
+        while search < n:
+            pos = line.find("`", search)
+            if pos == -1:
+                break
+            end = pos
+            while end < n and line[end] == "`":
+                end += 1
+            if end - pos == tick_len:
+                close_start = pos
+                break
+            search = end
+        if close_start != -1:
+            if prose_start < i:
+                segments.append((False, line[prose_start:i]))
+            segments.append((True, line[run_end:close_start]))
+            i = close_start + tick_len
+            prose_start = i
+        else:
+            i = run_end
+    if prose_start < n:
+        segments.append((False, line[prose_start:]))
+    return segments
+
+
+def _has_template_code_placeholder(text: str) -> bool:
+    return any(
+        match.group(0) in TEMPLATE_CODE_PLACEHOLDERS
+        for match in PLACEHOLDER.finditer(text)
+    )
+
+
+def _is_standalone_directive(line: str, pattern: re.Pattern[str]) -> bool:
+    return bool(pattern.fullmatch(line.strip()))
+
+
+def placeholder_lines(text: str) -> list[int]:
+    """Retorna números de linha (1-based) com placeholders não preenchidos, respeitando Markdown e diretivas."""
+    hits: list[int] = []
+    fence_char = ""
+    fence_len = 0
+    ignore_next = False
+
+    for idx, line in enumerate(text.splitlines(), start=1):
+        stripped = line.lstrip(" ")
+        indent = len(line) - len(stripped)
+
+        if fence_char:
+            if indent <= 3 and _is_closing_fence(stripped, fence_char, fence_len):
+                fence_char = ""
+                fence_len = 0
+                continue
+            if (
+                not ignore_next
+                and not IGNORE_PLACEHOLDER.search(line)
+                and _has_template_code_placeholder(line)
+            ):
+                hits.append(idx)
+            ignore_next = False
+            continue
+
+        opened = _open_fence(stripped) if indent <= 3 else None
+        if opened is not None:
+            fence_char, fence_len = opened
+            continue
+
+        if _is_standalone_directive(line, IGNORE_PLACEHOLDER):
+            ignore_next = True
+            continue
+        if _is_standalone_directive(line, IGNORE_LINK):
+            continue
+
+        if ignore_next:
+            ignore_next = False
+            continue
+
+        segments = _split_inline_code(line)
+        prose = "".join(seg for is_code, seg in segments if not is_code)
+        if IGNORE_PLACEHOLDER.search(prose):
+            continue
+
+        if PLACEHOLDER.search(prose) or any(
+            _has_template_code_placeholder(seg) for is_code, seg in segments if is_code
+        ):
+            hits.append(idx)
+
+    return hits
+
+
 def broken_links(
     root: Path,
     found: list[tuple[str, str]] | None = None,
@@ -92,17 +228,44 @@ def broken_links(
         raw = read_utf8(md, root, found, seen_errors)
         if raw is None:
             continue
-        text = re.sub(r"```.*?```", "", raw, flags=re.DOTALL)
-        for target in LINK.findall(text):
-            if (
-                re.match(r"^[a-z][a-z0-9+.-]*:", target, re.IGNORECASE)
-                or target.startswith("#")
-                or "{{" in target
-            ):
+        fence_char = ""
+        fence_len = 0
+        ignore_next = False
+        for line in raw.splitlines():
+            stripped = line.lstrip(" ")
+            indent = len(line) - len(stripped)
+            if fence_char:
+                if indent <= 3 and _is_closing_fence(stripped, fence_char, fence_len):
+                    fence_char = ""
+                    fence_len = 0
                 continue
-            path = target.split("#", 1)[0]
-            if path and not (md.parent / path).exists():
-                bad.append(f"{md.relative_to(root).as_posix()} → {target}")
+            opened = _open_fence(stripped) if indent <= 3 else None
+            if opened is not None:
+                fence_char, fence_len = opened
+                continue
+            if _is_standalone_directive(line, IGNORE_LINK):
+                ignore_next = True
+                continue
+            if _is_standalone_directive(line, IGNORE_PLACEHOLDER):
+                continue
+            if ignore_next:
+                ignore_next = False
+                continue
+            prose = "".join(
+                seg for is_code, seg in _split_inline_code(line) if not is_code
+            )
+            if IGNORE_LINK.search(prose):
+                continue
+            for target in LINK.findall(prose):
+                if (
+                    re.match(r"^[a-z][a-z0-9+.-]*:", target, re.IGNORECASE)
+                    or target.startswith(("#", "?"))
+                    or "{{" in target
+                ):
+                    continue
+                path = unquote(target.split("#", 1)[0].split("?", 1)[0])
+                if path and not (md.parent / path).exists():
+                    bad.append(f"{md.relative_to(root).as_posix()} → {target}")
     return bad
 
 
@@ -355,11 +518,7 @@ def check(root: Path, template: bool = False) -> list[tuple[str, str]]:
             text = read_utf8(root / name, root, found, seen_errors)
             if text is None:
                 continue
-            hits = [
-                idx
-                for idx, line in enumerate(text.splitlines(), start=1)
-                if PLACEHOLDER.search(line)
-            ]
+            hits = placeholder_lines(text)
             if hits:
                 label = "linha" if len(hits) == 1 else "linhas"
                 line_list = ", ".join(str(idx) for idx in hits)

@@ -468,6 +468,145 @@ class CheckTest(unittest.TestCase):
         )
         self.assertEqual(check.check(p), [])
 
+    def test_markdown_code_syntax_tilde_fences_queries_and_percent_encoded_links_pass(
+        self,
+    ):
+        p = self.copy("examples/command")
+        (p / "docs" / "guia rapido.md").write_text("# Guia Rápido\n", encoding="utf-8")
+        (p / "README.md").write_text(
+            "# Projeto\n\n"
+            "CI usa `${{ secrets.API_KEY }}` e ${{ github.workflow }}.\n"
+            "Exemplo inline: `[nao existe](fantasma.md)` e `` `[outro](fantasma2.md)` `` e `{{ .Values.tag }}`.\n"
+            "Links locais: [Estado](STATE.md?plain=1#top) e [Guia](docs/guia%20rapido.md?raw=1#inicio).\n\n"
+            "~~~yaml\n"
+            "name: ${{ github.workflow }}\n"
+            "image: {{ .Values.image }}\n"
+            "ref: [falso](nao-existe-tilde.md)\n"
+            "~~~\n\n"
+            "````markdown\n"
+            "```bash\n"
+            "echo {{ nao_e_template }}\n"
+            "```\n"
+            "[falso4](nao-existe-4.md)\n"
+            "````\n",
+            encoding="utf-8",
+        )
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = check.main([str(p)])
+        self.assertEqual(code, 0, out.getvalue())
+        self.assertEqual(check.check(p), [])
+
+    def test_inline_ignore_comments_suppress_placeholders_and_links_without_leaking(
+        self,
+    ):
+        p = self.copy("examples/command")
+        (p / "README.md").write_text(
+            "# Projeto\n\n"
+            "Literal {{placeholder}} na mesma linha. <!-- ideias:ignore-placeholder -->\n"
+            "<!-- ideias:ignore-placeholder -->\n"
+            "Literal {{outro}} na linha seguinte.\n"
+            "Link [exemplo](nao-existe-1.md) na mesma linha. <!-- ideias:ignore-link -->\n"
+            "<!-- ideias:ignore-link -->\n"
+            "Link [exemplo2](nao-existe-2.md) na linha seguinte.\n"
+            "<!-- ideias:ignore-placeholder -->\n"
+            "<!-- ideias:ignore-link -->\n"
+            "Ambos [{{exemplo3}}](nao-existe-3.md) ignorados.\n",
+            encoding="utf-8",
+        )
+        self.assertEqual(check.check(p), [])
+
+        # Without ignore on subsequent line, errors are still caught (and inline code comment does not suppress)
+        (p / "README.md").write_text(
+            "# Projeto\n\n"
+            "Literal {{ok}} <!-- ideias:ignore-placeholder -->\n"
+            "Real {{pendente}} na linha 4.\n"
+            "Comente com `<!-- ideias:ignore-placeholder -->` e {{pendente2}} na linha 5.\n"
+            "Link [ok](nao-existe-ok.md) <!-- ideias:ignore-link -->\n"
+            "Link [quebrado](nao-existe-real.md)\n",
+            encoding="utf-8",
+        )
+        found = check.check(p)
+        msgs = messages(found)
+        self.assertIn(
+            "README.md: 2 linha(s) com {{placeholder}} não preenchido (linhas: 4, 5)",
+            msgs,
+        )
+        self.assertIn("README.md → nao-existe-real.md", msgs)
+        self.assertNotIn("nao-existe-ok.md", msgs)
+
+    def test_template_code_placeholders_parity_guardrail(self):
+        self.assertEqual(
+            check.TEMPLATE_CODE_PLACEHOLDERS, init.TEMPLATE_CODE_PLACEHOLDERS
+        )
+        extracted: set[str] = set()
+        template_root = ROOT / "template"
+        doc_names = [n for group in check.CORE for n in group] + list(check.OPTIONAL)
+        for name in doc_names:
+            path = template_root / name
+            if not path.is_file():
+                continue
+            text = path.read_text(encoding="utf-8")
+            fence_char = ""
+            fence_len = 0
+            for line in text.splitlines():
+                stripped = line.lstrip(" ")
+                indent = len(line) - len(stripped)
+                if fence_char:
+                    if indent <= 3 and check._is_closing_fence(
+                        stripped, fence_char, fence_len
+                    ):
+                        fence_char = ""
+                        fence_len = 0
+                        continue
+                    for match in check.PLACEHOLDER.finditer(line):
+                        extracted.add(match.group(0))
+                    continue
+                opened = check._open_fence(stripped) if indent <= 3 else None
+                if opened is not None:
+                    fence_char, fence_len = opened
+                    continue
+                for is_code, seg in check._split_inline_code(line):
+                    if is_code:
+                        for match in check.PLACEHOLDER.finditer(seg):
+                            extracted.add(match.group(0))
+
+        self.assertTrue(extracted)
+        self.assertTrue(extracted.issubset(check.TEMPLATE_CODE_PLACEHOLDERS))
+
+        # Fresh copy of template without --template still reports README.md:7-13 and AGENTS.md:6-7
+        p = self.copy("template")
+        found = check.check(p, template=False)
+        msgs = messages(found)
+        self.assertIn("README.md:", msgs)
+        self.assertIn("AGENTS.md:", msgs)
+        readme_hits = check.placeholder_lines(
+            (p / "README.md").read_text(encoding="utf-8")
+        )
+        agents_hits = check.placeholder_lines(
+            (p / "AGENTS.md").read_text(encoding="utf-8")
+        )
+        for line_no in (7, 8, 13):
+            self.assertIn(line_no, readme_hits)
+        for line_no in (6, 7):
+            self.assertIn(line_no, agents_hits)
+
+    def test_placeholder_lines_parity_between_check_and_init(self):
+        samples = [
+            "# Title\n\n${{ secrets.API_KEY }}\n",
+            "```bash\n{{instalar}}\n{{rodar}}\n{{custom_not_template}}\n```\n",
+            "~~~yaml\nkey: ${{ github.ref }}\nval: {{ .Values.name }}\n~~~\n",
+            "Inline `{{comando}}` and `{{other}}` and `` `{{nested}}` ``.\n",
+            "Prose {{placeholder}} <!-- ideias:ignore-placeholder -->\nNext {{real}}\n",
+            "<!-- ideias:ignore-placeholder -->\n{{ignored_next}}\n{{caught_after}}\n",
+        ]
+        for sample in samples:
+            with self.subTest(sample=sample):
+                self.assertEqual(
+                    check.placeholder_lines(sample),
+                    init.placeholder_lines(sample),
+                )
+
 
 if __name__ == "__main__":
     unittest.main()

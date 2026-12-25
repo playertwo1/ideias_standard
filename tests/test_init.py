@@ -107,12 +107,21 @@ class InitTest(unittest.TestCase):
         )
         (dest / ".agents/ideias/check.py").write_text("# velho", encoding="utf-8")
         (dest / ".agents/ideias/guard.py").write_text("# guard velho", encoding="utf-8")
-        updated = []
-        kept = init.init_project(dest, force=True, no_design=True, updated=updated)
+        updated: list[str] = []
+        created: list[str] = []
+        kept = init.init_project(
+            dest, force=True, no_design=True, updated=updated, created=created
+        )
         self.assertTrue((dest / "PROJECT.md").is_file())
-        self.assertEqual(sorted(kept), [".agents/ideias.json", "README.md"])
+        self.assertIn("PROJECT.md", created)
+        self.assertEqual(sorted(kept), ["README.md"])
         self.assertEqual(
-            sorted(updated), [".agents/ideias/check.py", ".agents/ideias/guard.py"]
+            sorted(updated),
+            [
+                ".agents/ideias.json",
+                ".agents/ideias/check.py",
+                ".agents/ideias/guard.py",
+            ],
         )
         self.assertEqual((dest / "README.md").read_text(encoding="utf-8"), "meu readme")
         self.assertEqual((dest / "DESIGN.md").read_text(encoding="utf-8"), "meu design")
@@ -141,8 +150,18 @@ class InitTest(unittest.TestCase):
         stdout = out.getvalue()
         self.assertIn("atualizado (kit): .agents/ideias/check.py", stdout)
         self.assertIn("atualizado (kit): .agents/ideias/guard.py", stdout)
-        self.assertIn("mantido (já existia): README.md", stdout)
+        self.assertIn("arquivos inalterados (use --verbose para listar)", stdout)
+        self.assertNotIn("mantido (já existia): README.md", stdout)
         self.assertNotIn("mantido (já existia): .agents/ideias/guard.py", stdout)
+
+        out_verbose = io.StringIO()
+        with contextlib.redirect_stdout(out_verbose):
+            code_verbose = init.main([str(dest), "--force", "--verbose"])
+        self.assertEqual(code_verbose, 0)
+        verbose_stdout = out_verbose.getvalue()
+        self.assertNotIn("atualizado (kit):", verbose_stdout)
+        self.assertIn("mantido (já existia): README.md", verbose_stdout)
+        self.assertIn("mantido (já existia): .agents/ideias/guard.py", verbose_stdout)
 
     def test_force_fails_on_malformed_ideias_json(self):
         dest = self.tmp / "bad_json"
@@ -458,12 +477,21 @@ class InitTest(unittest.TestCase):
             (dest / "PRODUCT.md").read_text(encoding="utf-8"),
             "# Produto\n\nVisão do produto.\n",
         )
-        self.assertIn("mantido (já existia): PRODUCT.md", stdout)
+        self.assertIn("atualizado (kit): .agents/ideias.json", stdout)
+        self.assertIn("criado: CLAUDE.md", stdout)
+        self.assertIn("arquivos inalterados (use --verbose para listar)", stdout)
+        self.assertNotIn("mantido (já existia): PRODUCT.md", stdout)
         next_line = next(
             line for line in stdout.splitlines() if line.startswith("Próximo passo:")
         )
         self.assertNotIn("PROJECT.md", next_line)
         self.assertEqual(check.check(dest), [])
+
+        out_verbose = io.StringIO()
+        with contextlib.redirect_stdout(out_verbose):
+            code_verbose = init.main([str(dest), "--force", "--verbose"])
+        self.assertEqual(code_verbose, 0)
+        self.assertIn("mantido (já existia): PRODUCT.md", out_verbose.getvalue())
 
     def test_force_with_product_md_and_no_roadmap_adapts_links_in_both_modes(self):
         for minimal in (False, True):
@@ -596,10 +624,21 @@ class InitTest(unittest.TestCase):
         with contextlib.redirect_stdout(out2):
             code2 = init.main([str(dest), "--force"])
         self.assertEqual(code2, 0)
-        self.assertNotIn("mesclado (config):", out2.getvalue())
+        stdout2 = out2.getvalue()
+        self.assertNotIn("mesclado (config):", stdout2)
+        self.assertNotIn("atualizado (kit):", stdout2)
+        self.assertNotIn("criado:", stdout2)
+        self.assertIn("arquivos inalterados (use --verbose para listar)", stdout2)
         for rel, before in snapshots.items():
             self.assertEqual((dest / rel).read_text(encoding="utf-8"), before)
-            self.assertIn(f"mantido (já existia): {rel}", out2.getvalue())
+            self.assertNotIn(f"mantido (já existia): {rel}", stdout2)
+
+        out_verbose = io.StringIO()
+        with contextlib.redirect_stdout(out_verbose):
+            code_verbose = init.main([str(dest), "--force", "--verbose"])
+        self.assertEqual(code_verbose, 0)
+        for rel in snapshots:
+            self.assertIn(f"mantido (já existia): {rel}", out_verbose.getvalue())
 
     def test_force_merge_adapts_python_command_on_windows(self):
         dest = self.tmp / "win_merge"
@@ -663,6 +702,80 @@ class InitTest(unittest.TestCase):
         gemini = json.loads((dest / ".gemini/settings.json").read_text("utf-8"))
         self.assertEqual(gemini["context"]["fileName"], ["GEMINI.md", "AGENTS.md"])
         self.assertEqual(check.check(dest, template=True), [])
+
+    def test_force_preflight_malformed_ideias_json_writes_zero_files(self):
+        cases = [
+            ("invalid_json", b"{quebrado", "JSON inválido"),
+            ("non_utf8", b"\xff\xfe", "UTF-8"),
+            ("non_object", b"[]", "objeto JSON"),
+        ]
+        for label, payload, expected in cases:
+            with self.subTest(case=label):
+                dest = self.tmp / f"preflight_{label}"
+                (dest / ".agents").mkdir(parents=True)
+                (dest / ".agents/ideias.json").write_bytes(payload)
+
+                err = io.StringIO()
+                with contextlib.redirect_stderr(err):
+                    code = init.main([str(dest), "--force"])
+                self.assertEqual(code, 1)
+                self.assertIn(expected, err.getvalue())
+                files_on_disk = sorted(
+                    p.relative_to(dest).as_posix()
+                    for p in dest.rglob("*")
+                    if p.is_file()
+                )
+                self.assertEqual(files_on_disk, [".agents/ideias.json"])
+
+    def test_force_noop_preserves_kit_scripts_without_rewriting_and_collapses_output(
+        self,
+    ):
+        dest = self.tmp / "noop_force"
+        init.init_project(dest)
+        old_ts = 1_700_000_000
+        for rel in (".agents/ideias/check.py", ".agents/ideias/guard.py"):
+            os.utime(dest / rel, (old_ts, old_ts))
+
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = init.main([str(dest), "--force"])
+        self.assertEqual(code, 0)
+        stdout = out.getvalue()
+        self.assertNotIn("atualizado (kit):", stdout)
+        self.assertNotIn("criado:", stdout)
+        self.assertNotIn("mesclado (config):", stdout)
+        self.assertEqual(stdout.count("mantido (já existia):"), 1)
+        self.assertIn("arquivos inalterados (use --verbose para listar)", stdout)
+        for rel in (".agents/ideias/check.py", ".agents/ideias/guard.py"):
+            self.assertEqual(int((dest / rel).stat().st_mtime), old_ts)
+
+    def test_force_minimal_ignores_code_expressions_and_ignore_comments_in_kept_docs(
+        self,
+    ):
+        dest = self.tmp / "kept_markdown"
+        dest.mkdir()
+        (dest / "README.md").write_text(
+            "# Projeto Existente\n\n"
+            "Token no CI: `${{ secrets.TOKEN }}` e `{{ .Values.image }}`.\n"
+            "Exemplo literal: {{placeholder}} <!-- ideias:ignore-placeholder -->\n"
+            "```yaml\n"
+            "env:\n"
+            "  API_KEY: ${{ secrets.API_KEY }}\n"
+            "  IMAGE: {{ .Values.image }}\n"
+            "```\n",
+            encoding="utf-8",
+        )
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = init.main([str(dest), "--force", "--minimal"])
+        self.assertEqual(code, 0)
+        next_line = next(
+            line
+            for line in out.getvalue().splitlines()
+            if line.startswith("Próximo passo:")
+        )
+        self.assertNotIn("README.md", next_line)
+        self.assertIn("PROJECT.md", next_line)
 
 
 if __name__ == "__main__":
